@@ -22,8 +22,20 @@ def need(*names)
   UI.user_error!("Missing #{missing.join(', ')}. Add it under Secrets in Kiln.") unless missing.empty?
 end
 
+# Homebrew's fastlane runs on its own Ruby and passes GEM_HOME and GEM_PATH
+# on to everything it starts. CocoaPods then loads fastlane's gems instead of
+# its own and reports itself "broken", so tools are run without them.
+RUBY_ENV = %w[GEM_HOME GEM_PATH RUBYOPT RUBYLIB BUNDLE_GEMFILE BUNDLE_BIN_PATH].freeze
+
+def without_fastlane_ruby
+  saved = RUBY_ENV.to_h { |key| [key, ENV.delete(key)] }
+  yield
+ensure
+  saved.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
+end
+
 def flutter(*args)
-  Dir.chdir(ROOT) { sh('flutter', *args) }
+  without_fastlane_ruby { Dir.chdir(ROOT) { sh('flutter', *args) } }
 end
 
 platform :ios do
@@ -43,7 +55,7 @@ platform :ios do
         api_key: api_key, app_identifier: IOS_BUNDLE_ID, initial_build_number: 0,
       ) + 1
       flutter('build', 'ios', '--release', *FLUTTER_ARGS, "--build-number=#{build_number}", '--config-only')
-      Dir.chdir(File.join(ROOT, 'ios')) { sh('pod', 'install') }
+      without_fastlane_ruby { Dir.chdir(File.join(ROOT, 'ios')) { sh('pod', 'install') } }
       auth = "-allowProvisioningUpdates -authenticationKeyPath #{key_path.shellescape} " \
              "-authenticationKeyID #{ENV['ASC_KEY_ID']} -authenticationKeyIssuerID #{ENV['ASC_ISSUER_ID']}"
       ipa = build_app(
