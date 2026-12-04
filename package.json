@@ -1,0 +1,58 @@
+{
+  "name": "kiln-ci",
+  "version": "0.1.0",
+  "description": "Build, test and ship mobile apps from your own Mac, with a web UI. A free, local alternative to hosted mobile CI.",
+  "license": "MIT",
+  "author": "Apptalic",
+  "homepage": "https://github.com/Apptalic/kiln#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Apptalic/kiln.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Apptalic/kiln/issues"
+  },
+  "type": "module",
+  "bin": {
+    "kiln": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "ui",
+    "templates",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node src/cli.ts",
+    "prepublishOnly": "npm test && npm run build"
+  },
+  "keywords": [
+    "ci",
+    "cd",
+    "flutter",
+    "fastlane",
+    "testflight",
+    "google-play",
+    "self-hosted",
+    "codemagic-alternative",
+    "mobile-ci",
+    "ios",
+    "android",
+    "local"
+  ],
+  "dependencies": {
+    "yaml": "^2.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.0"
+  }
+}

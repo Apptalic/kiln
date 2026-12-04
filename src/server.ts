@@ -1,0 +1,319 @@
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { homedir } from 'node:os';
+import { basename, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CONFIG_FILE, loadConfig } from './config.ts';
+import type { LogEvent, Runner } from './runner.ts';
+import type { SecretStore } from './secrets.ts';
+import type { RunRecord, Store } from './store.ts';
+import type { Watcher } from './watcher.ts';
+
+export interface ServerOptions {
+  store: Store;
+  runner: Runner;
+  watcher: Watcher;
+  secrets: SecretStore;
+  token: string;
+  port: number;
+}
+
+const UI_DIR = fileURLToPath(new URL('../ui/', import.meta.url));
+const TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
+const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/;
+const MAX_BODY = 1024 * 1024;
+
+class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function send(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) throw new HttpError(413, 'That request is too large.');
+    chunks.push(chunk as Buffer);
+  }
+  if (chunks.length === 0) return {};
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'That request was not valid JSON.');
+  }
+}
+
+function cookie(req: IncomingMessage, name: string): string | undefined {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const [key, ...rest] = part.trim().split('=');
+    if (key === name) return decodeURIComponent(rest.join('='));
+  }
+  return undefined;
+}
+
+function sameToken(a: string | undefined, b: string): boolean {
+  if (!a || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+export function startServer(options: ServerOptions): Promise<Server> {
+  const { store, runner, watcher, secrets, token, port } = options;
+  let allowedHosts = new Set<string>();
+
+  async function projectDetail(id: number) {
+    const project = store.project(id);
+    if (!project) throw new HttpError(404, 'No such project.');
+    let pipelines: unknown[] = [];
+    let error: string | undefined;
+    let required: string[] = [];
+    try {
+      const config = await loadConfig(project.path);
+      pipelines = config.pipelines.map((p) => ({
+        id: p.id,
+        title: p.title,
+        watch: p.watch,
+        steps: p.steps.map((s) => s.name),
+        secrets: p.secrets,
+        timeoutMinutes: p.timeoutMinutes,
+      }));
+      required = [...new Set(config.pipelines.flatMap((p) => p.secrets))].sort();
+    } catch (e) {
+      error = (e as Error).message;
+    }
+    const saved = store.secretNames(id);
+    const names = [...new Set([...required, ...saved.map((s) => s.name), 'GITHUB_TOKEN'])].sort();
+    const home = homedir();
+    return {
+      ...project,
+      displayPath: project.path.startsWith(`${home}/`) ? `~${project.path.slice(home.length)}` : project.path,
+      configFile: CONFIG_FILE,
+      exists: existsSync(project.path),
+      pipelines,
+      error,
+      watch: watcher.status(id),
+      secrets: names.map((name) => ({
+        name,
+        required: required.includes(name),
+        optional: name === 'GITHUB_TOKEN' && !required.includes(name),
+        set: saved.some((s) => s.name === name),
+        updatedAt: saved.find((s) => s.name === name)?.updatedAt,
+      })),
+      runs: store.runs({ projectId: id, limit: 30 }),
+    };
+  }
+
+  function streamEvents(req: IncomingMessage, res: ServerResponse, runId?: number) {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+    });
+    const sendEvent = (event: string, data: unknown) =>
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (runId !== undefined) {
+      const log = runner.logPath(runId);
+      if (existsSync(log)) sendEvent('log', { runId, text: readFileSync(log, 'utf8') });
+      const current = store.run(runId);
+      if (current) sendEvent('run', current);
+    }
+    const onRun = (run: RunRecord) => {
+      if (runId === undefined || run.id === runId) sendEvent('run', run);
+    };
+    const onLog = (event: LogEvent) => {
+      if (event.runId === runId) sendEvent('log', event);
+    };
+    runner.on('run', onRun);
+    if (runId !== undefined) runner.on('log', onLog);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+    req.on('close', () => {
+      clearInterval(ping);
+      runner.off('run', onRun);
+      runner.off('log', onLog);
+    });
+  }
+
+  async function handleApi(req: IncomingMessage, res: ServerResponse, path: string, url: URL) {
+    const method = req.method ?? 'GET';
+    if (method !== 'GET' && req.headers['x-kiln'] !== '1') {
+      throw new HttpError(403, 'Missing the X-Kiln header.');
+    }
+    const parts = path.split('/').filter(Boolean).slice(1);
+    const id = Number(parts[1]);
+
+    if (parts[0] === 'state' && method === 'GET') {
+      return send(res, 200, {
+        projects: store.projects().map((p) => ({
+          ...p,
+          lastRun: store.runs({ projectId: p.id, limit: 1 })[0],
+        })),
+        activeRunId: runner.activeRunId,
+        secretsKind: secrets.kind,
+      });
+    }
+    if (parts[0] === 'events' && method === 'GET') return streamEvents(req, res);
+
+    if (parts[0] === 'projects') {
+      if (parts.length === 1 && method === 'POST') {
+        const body = await readJson(req);
+        const path = String(body.path ?? '').trim().replace(/^~(?=\/)/, process.env.HOME ?? '~');
+        if (!path || !existsSync(path) || !statSync(path).isDirectory()) {
+          throw new HttpError(400, `There's no folder at "${path}".`);
+        }
+        if (!existsSync(join(path, '.git'))) {
+          throw new HttpError(400, 'That folder is not a git repository.');
+        }
+        const given = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
+        const fromConfig = await loadConfig(path).then((c) => c.name).catch(() => undefined);
+        return send(res, 201, store.addProject(path, given ?? fromConfig));
+      }
+      if (!Number.isInteger(id)) throw new HttpError(404, 'No such project.');
+      if (parts.length === 2 && method === 'GET') return send(res, 200, await projectDetail(id));
+      if (parts.length === 2 && method === 'DELETE') {
+        for (const secret of store.secretNames(id)) await secrets.remove(id, secret.name);
+        store.removeProject(id);
+        return send(res, 200, { ok: true });
+      }
+      if (parts[2] === 'runs' && method === 'POST') {
+        const body = await readJson(req);
+        try {
+          const run = runner.enqueue({
+            projectId: id,
+            pipeline: String(body.pipeline ?? ''),
+            branch: typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined,
+            trigger: 'manual',
+          });
+          return send(res, 201, run);
+        } catch (error) {
+          throw new HttpError(400, (error as Error).message);
+        }
+      }
+      if (parts[2] === 'secrets' && parts[3]) {
+        const name = parts[3];
+        if (!SECRET_NAME.test(name)) throw new HttpError(400, 'Secret names are UPPER_CASE, like ASC_KEY_ID.');
+        if (!store.project(id)) throw new HttpError(404, 'No such project.');
+        if (method === 'PUT') {
+          const body = await readJson(req);
+          const value = typeof body.value === 'string' ? body.value : '';
+          if (!value) throw new HttpError(400, 'The secret is empty.');
+          await secrets.set(id, name, value);
+          store.rememberSecret(id, name);
+          return send(res, 200, { ok: true });
+        }
+        if (method === 'DELETE') {
+          await secrets.remove(id, name);
+          store.forgetSecret(id, name);
+          return send(res, 200, { ok: true });
+        }
+      }
+    }
+
+    if (parts[0] === 'runs') {
+      if (parts.length === 1 && method === 'GET') {
+        const projectId = url.searchParams.get('projectId');
+        return send(res, 200, store.runs({ projectId: projectId ? Number(projectId) : undefined, limit: 100 }));
+      }
+      const run = store.run(id);
+      if (!run) throw new HttpError(404, 'No such run.');
+      if (parts.length === 2 && method === 'GET') {
+        return send(res, 200, { ...run, project: store.project(run.projectId) });
+      }
+      if (parts[2] === 'events' && method === 'GET') return streamEvents(req, res, id);
+      if (parts[2] === 'log' && method === 'GET') {
+        const log = runner.logPath(id);
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return existsSync(log) ? createReadStream(log).pipe(res) : res.end('');
+      }
+      if (parts[2] === 'cancel' && method === 'POST') {
+        return send(res, 200, { cancelled: runner.cancel(id) });
+      }
+      if (parts[2] === 'artifacts' && parts[3] && method === 'GET') {
+        const name = basename(decodeURIComponent(parts[3]));
+        const file = join(runner.artifactsDir(id), name);
+        if (!run.artifacts.includes(name) || !existsSync(file)) throw new HttpError(404, 'No such file.');
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"`,
+          'Content-Length': statSync(file).size,
+        });
+        return createReadStream(file).pipe(res);
+      }
+    }
+    throw new HttpError(404, 'Not found.');
+  }
+
+  function serveUi(res: ServerResponse, path: string) {
+    const file = path === '/' ? 'index.html' : basename(path);
+    const full = join(UI_DIR, file);
+    if (!existsSync(full)) {
+      res.writeHead(404).end('Not found');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': TYPES[extname(full)] ?? 'application/octet-stream',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy':
+        "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'",
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+    });
+    createReadStream(full).pipe(res);
+  }
+
+  const server = createServer(async (req, res) => {
+    try {
+      if (!allowedHosts.has(req.headers.host ?? '')) {
+        res.writeHead(421).end('Kiln only answers on localhost.');
+        return;
+      }
+      const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
+      const given = url.searchParams.get('token');
+      if (given && sameToken(given, token)) {
+        const next = url.searchParams.get('next') ?? '';
+        res.writeHead(302, {
+          'Set-Cookie': `kiln_token=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/`,
+          Location: /^#\/[\w/-]*$/.test(next) ? `/${next}` : '/',
+        });
+        res.end();
+        return;
+      }
+      if (!sameToken(cookie(req, 'kiln_token'), token)) {
+        res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Open Kiln with the link "kiln" printed in your terminal.');
+        return;
+      }
+      if (url.pathname.startsWith('/api/')) await handleApi(req, res, url.pathname, url);
+      else serveUi(res, url.pathname);
+    } catch (error) {
+      const status = error instanceof HttpError ? error.status : 500;
+      if (!res.headersSent) send(res, status, { error: (error as Error).message });
+      else res.end();
+    }
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      const actual = (server.address() as AddressInfo).port;
+      allowedHosts = new Set([`127.0.0.1:${actual}`, `localhost:${actual}`]);
+      resolve(server);
+    });
+  });
+}

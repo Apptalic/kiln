@@ -1,0 +1,415 @@
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { createWriteStream, existsSync, readFileSync } from 'node:fs';
+import type { WriteStream } from 'node:fs';
+import { copyFile, glob, mkdir } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
+import { CONFIG_FILE, loadConfig, parseConfig } from './config.ts';
+import type { Pipeline } from './config.ts';
+import { createMasker } from './mask.ts';
+import type { Project, RunRecord, RunStatus, RunTrigger, Store } from './store.ts';
+
+const run = promisify(execFile);
+
+export interface SecretSource {
+  get(projectId: number, name: string): Promise<string | undefined>;
+}
+
+export interface RunnerOptions {
+  store: Store;
+  /** Kiln's own folder: logs, artifacts and build checkouts. */
+  home: string;
+  secrets: SecretSource;
+  /** Keep the Mac awake while a build runs. */
+  keepAwake?: boolean;
+  /** Show a system notification when a build ends. */
+  notify?: boolean;
+  /** Called after every run ends, for example to post a GitHub status. */
+  onFinish?: (run: RunRecord, project: Project) => Promise<void> | void;
+}
+
+export interface EnqueueInput {
+  projectId: number;
+  pipeline: string;
+  trigger: RunTrigger;
+  branch?: string;
+  /** Build the project folder as it is, uncommitted changes and all. */
+  here?: boolean;
+}
+
+export interface LogEvent {
+  runId: number;
+  text: string;
+}
+
+const KILL_GRACE_MS = 5000;
+const DONE: RunStatus[] = ['passed', 'failed', 'cancelled'];
+
+export function isDone(status: RunStatus): boolean {
+  return DONE.includes(status);
+}
+
+function currentBranch(path: string): string {
+  try {
+    return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: path, encoding: 'utf8' }).trim();
+  } catch {
+    return 'main';
+  }
+}
+
+/**
+ * Runs builds one at a time. Each run checks the branch out into Kiln's own
+ * copy of the repo, so a build never touches the folder you work in, then
+ * runs the pipeline's steps with its secrets, hiding their values in the log.
+ */
+export class Runner extends EventEmitter {
+  private readonly queue: number[] = [];
+  private readonly here = new Set<number>();
+  private active?: { runId: number; child?: ChildProcess; cancelled: boolean; timedOut: boolean };
+  private busy = false;
+
+  private readonly options: RunnerOptions;
+
+  constructor(options: RunnerOptions) {
+    super();
+    this.options = options;
+  }
+
+  logPath(runId: number): string {
+    return join(this.options.home, 'logs', `${runId}.log`);
+  }
+
+  artifactsDir(runId: number): string {
+    return join(this.options.home, 'artifacts', String(runId));
+  }
+
+  workspaceDir(projectId: number): string {
+    return join(this.options.home, 'workspaces', String(projectId));
+  }
+
+  get activeRunId(): number | undefined {
+    return this.active?.runId;
+  }
+
+  hasQueued(projectId: number, pipeline: string): boolean {
+    return this.queue.some((id) => {
+      const queued = this.options.store.run(id);
+      return queued?.projectId === projectId && queued.pipeline === pipeline;
+    });
+  }
+
+  /** After a restart: a run that was going is marked failed, and queued runs run. */
+  recover(): void {
+    const { store } = this.options;
+    for (const stale of store.runs({ status: 'running', limit: 500 })) {
+      store.updateRun(stale.id, {
+        status: 'failed',
+        message: 'Kiln stopped while this run was going.',
+        finishedAt: new Date().toISOString(),
+      });
+    }
+    for (const queued of store.runs({ status: 'queued', limit: 500 }).reverse()) {
+      this.queue.push(queued.id);
+    }
+    setImmediate(() => this.pump());
+  }
+
+  enqueue(input: EnqueueInput): RunRecord {
+    const { store } = this.options;
+    const project = store.project(input.projectId);
+    if (!project) throw new Error(`No project with id ${input.projectId}.`);
+    const configFile = join(project.path, CONFIG_FILE);
+    if (!existsSync(configFile)) {
+      throw new Error(`No ${CONFIG_FILE} in ${project.path}. Run "kiln init" there to make one.`);
+    }
+    const config = parseConfig(readFileSync(configFile, 'utf8'));
+    if (!config.pipelines.some((p) => p.id === input.pipeline)) {
+      throw new Error(`No pipeline "${input.pipeline}" in ${project.name}'s ${CONFIG_FILE}.`);
+    }
+    const record = store.createRun({
+      projectId: project.id,
+      pipeline: input.pipeline,
+      trigger: input.trigger,
+      branch: input.branch ?? currentBranch(project.path),
+    });
+    if (input.here) this.here.add(record.id);
+    this.queue.push(record.id);
+    this.emit('run', record);
+    setImmediate(() => this.pump());
+    return record;
+  }
+
+  cancel(runId: number): boolean {
+    const index = this.queue.indexOf(runId);
+    if (index >= 0) {
+      this.queue.splice(index, 1);
+      this.finish(runId, 'cancelled', { message: 'Cancelled before it started.' });
+      return true;
+    }
+    if (this.active?.runId !== runId) return false;
+    this.active.cancelled = true;
+    this.stop(this.active.child);
+    return true;
+  }
+
+  private stop(child?: ChildProcess) {
+    if (!child?.pid || child.exitCode !== null) return;
+    try {
+      process.kill(-child.pid, 'SIGTERM');
+    } catch {
+      return;
+    }
+    setTimeout(() => {
+      try {
+        if (child.exitCode === null) process.kill(-child.pid!, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }, KILL_GRACE_MS).unref();
+  }
+
+  private finish(runId: number, status: RunStatus, extra: Partial<RunRecord> = {}): RunRecord {
+    const record = this.options.store.updateRun(runId, {
+      ...extra,
+      status,
+      finishedAt: new Date().toISOString(),
+    });
+    this.emit('run', record);
+    return record;
+  }
+
+  private async pump(): Promise<void> {
+    if (this.busy) return;
+    const next = this.queue.shift();
+    if (next === undefined) return;
+    this.busy = true;
+    try {
+      await this.execute(next);
+    } finally {
+      this.busy = false;
+      this.active = undefined;
+      setImmediate(() => this.pump());
+    }
+  }
+
+  private async execute(runId: number): Promise<void> {
+    const { store } = this.options;
+    const queued = store.run(runId);
+    const project = queued && store.project(queued.projectId);
+    if (!queued || !project) return;
+
+    await mkdir(join(this.options.home, 'logs'), { recursive: true });
+    const log = createWriteStream(this.logPath(runId), { flags: 'a' });
+    const write = (text: string) => {
+      log.write(text);
+      this.emit('log', { runId, text } satisfies LogEvent);
+    };
+    this.active = { runId, cancelled: false, timedOut: false };
+    this.emit('run', store.updateRun(runId, { status: 'running', startedAt: new Date().toISOString() }));
+
+    let record: RunRecord;
+    try {
+      record = await this.build(queued, project, write);
+    } catch (error) {
+      write(`\n✗ ${(error as Error).message}\n`);
+      record = this.finish(runId, 'failed', { message: (error as Error).message });
+    } finally {
+      this.here.delete(runId);
+    }
+    await new Promise<void>((resolve) => log.end(resolve));
+    this.notify(record, project);
+    try {
+      await this.options.onFinish?.(record, project);
+    } catch {
+      // A status post failing must not fail the build.
+    }
+  }
+
+  private async build(
+    queued: RunRecord,
+    project: Project,
+    write: (text: string) => void,
+  ): Promise<RunRecord> {
+    const { store } = this.options;
+    const runId = queued.id;
+    const branch = queued.branch ?? 'main';
+    let cwd = project.path;
+
+    if (this.here.has(runId)) {
+      write(`Building the project folder as it is: ${project.path}\n`);
+    } else {
+      cwd = await this.checkout(project, branch, write);
+    }
+    const commit = await this.git(cwd, ['rev-parse', 'HEAD']).catch(() => '');
+    const commitMessage = await this.git(cwd, ['log', '-1', '--format=%s']).catch(() => '');
+    store.updateRun(runId, { commit: commit || undefined, commitMessage: commitMessage || undefined });
+
+    const config = await loadConfig(cwd);
+    const pipeline = config.pipelines.find((p) => p.id === queued.pipeline);
+    if (!pipeline) {
+      return this.failWith(runId, write, `${branch} has no pipeline "${queued.pipeline}" in its ${CONFIG_FILE}.`);
+    }
+
+    const values: Record<string, string> = {};
+    const missing: string[] = [];
+    for (const name of pipeline.secrets) {
+      const value = await this.options.secrets.get(project.id, name);
+      if (value === undefined || value === '') missing.push(name);
+      else values[name] = value;
+    }
+    if (missing.length > 0) {
+      return this.failWith(
+        runId,
+        write,
+        `Missing secret${missing.length > 1 ? 's' : ''} ${missing.join(', ')}. ` +
+          `Add ${missing.length > 1 ? 'them' : 'it'} under Secrets, or run: kiln secret set ${missing[0]}`,
+      );
+    }
+    const mask = createMasker(Object.values(values));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...pipeline.env,
+      ...values,
+      CI: 'true',
+      KILN: '1',
+      KILN_RUN_ID: String(runId),
+      KILN_BRANCH: branch,
+      KILN_COMMIT: commit,
+    };
+
+    const deadline = Date.now() + pipeline.timeoutMinutes * 60_000;
+    for (const step of pipeline.steps) {
+      write(`\n▸ ${step.name}\n`);
+      const started = Date.now();
+      const code = await this.step(step.run, cwd, env, mask, write, deadline - Date.now());
+      const seconds = Math.round((Date.now() - started) / 1000);
+      if (this.active?.cancelled) {
+        write(`\n■ Cancelled during "${step.name}".\n`);
+        return this.finish(runId, 'cancelled', { message: `Cancelled during "${step.name}".` });
+      }
+      if (this.active?.timedOut) {
+        return this.failWith(
+          runId,
+          write,
+          `Stopped after ${pipeline.timeoutMinutes} minutes, the pipeline's time limit.`,
+          step.name,
+        );
+      }
+      if (code !== 0) {
+        return this.failWith(runId, write, `"${step.name}" failed (exit code ${code}).`, step.name);
+      }
+      write(`✓ ${step.name} (${seconds}s)\n`);
+    }
+
+    const artifacts = await this.collect(cwd, pipeline, runId);
+    if (artifacts.length) write(`\nKept ${artifacts.join(', ')}\n`);
+    write('\n✓ Passed\n');
+    return this.finish(runId, 'passed', { artifacts });
+  }
+
+  private failWith(runId: number, write: (text: string) => void, message: string, failedStep?: string) {
+    write(`\n✗ ${message}\n`);
+    return this.finish(runId, 'failed', { message, failedStep });
+  }
+
+  private async git(cwd: string, args: string[]): Promise<string> {
+    const { stdout } = await run('git', args, {
+      cwd,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return stdout.trim();
+  }
+
+  private async checkout(project: Project, branch: string, write: (text: string) => void): Promise<string> {
+    const dir = this.workspaceDir(project.id);
+    const origin = await this.git(project.path, ['remote', 'get-url', 'origin']).catch(() => project.path);
+    if (!existsSync(join(dir, '.git'))) {
+      write(`Making Kiln's copy of ${project.name}…\n`);
+      await mkdir(dir, { recursive: true });
+      await this.git(dir, ['clone', '--quiet', '--no-checkout', project.path, '.']);
+    }
+    await this.git(dir, ['remote', 'set-url', 'origin', origin]);
+    write(`Fetching ${branch} from ${origin === project.path ? 'the project folder' : origin}…\n`);
+    try {
+      await this.git(dir, ['fetch', '--quiet', '--prune', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+    } catch (error) {
+      throw new Error(
+        `Couldn't fetch ${branch}: ${((error as { stderr?: string }).stderr ?? String(error)).trim()}`,
+      );
+    }
+    await this.git(dir, ['checkout', '--quiet', '--force', '--detach', `origin/${branch}`]);
+    await this.git(dir, ['clean', '-ffdq']);
+    if (existsSync(join(dir, '.gitmodules'))) {
+      await this.git(dir, ['submodule', 'update', '--init', '--recursive', '--quiet']);
+    }
+    const short = await this.git(dir, ['rev-parse', '--short', 'HEAD']);
+    write(`Building ${branch} at ${short}.\n`);
+    return dir;
+  }
+
+  private step(
+    command: string,
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    mask: (line: string) => string,
+    write: (text: string) => void,
+    budgetMs: number,
+  ): Promise<number> {
+    return new Promise((resolve) => {
+      const child = spawn('/bin/bash', ['-lc', command], {
+        cwd,
+        env,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      if (this.active) this.active.child = child;
+      for (const stream of [child.stdout, child.stderr]) {
+        createInterface({ input: stream }).on('line', (line) => write(`${mask(line)}\n`));
+      }
+      let awake: ChildProcess | undefined;
+      if (this.options.keepAwake !== false && process.platform === 'darwin' && child.pid) {
+        awake = spawn('caffeinate', ['-i', '-w', String(child.pid)], { stdio: 'ignore' });
+        awake.on('error', () => undefined);
+      }
+      const timer = setTimeout(() => {
+        if (this.active) this.active.timedOut = true;
+        this.stop(child);
+      }, Math.max(budgetMs, 1000));
+      child.on('error', (error) => {
+        write(`${error.message}\n`);
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        awake?.kill();
+        resolve(code ?? -1);
+      });
+    });
+  }
+
+  private async collect(cwd: string, pipeline: Pipeline, runId: number): Promise<string[]> {
+    if (pipeline.artifacts.length === 0) return [];
+    const target = this.artifactsDir(runId);
+    await mkdir(target, { recursive: true });
+    const kept: string[] = [];
+    for (const pattern of pipeline.artifacts) {
+      for await (const file of glob(pattern, { cwd })) {
+        const name = basename(String(file));
+        await copyFile(join(cwd, String(file)), join(target, name));
+        if (!kept.includes(name)) kept.push(name);
+      }
+    }
+    return kept;
+  }
+
+  private notify(record: RunRecord, project: Project) {
+    if (this.options.notify === false || process.platform !== 'darwin') return;
+    const outcome = record.status === 'passed' ? 'passed' : record.status === 'cancelled' ? 'was cancelled' : 'failed';
+    const text = `${record.pipeline} ${outcome}`.replace(/"/g, "'");
+    const title = `Kiln · ${project.name}`.replace(/"/g, "'");
+    execFile('osascript', ['-e', `display notification "${text}" with title "${title}"`], () => undefined);
+  }
+}

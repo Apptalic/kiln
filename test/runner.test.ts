@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createMasker } from '../src/mask.ts';
+import { Runner } from '../src/runner.ts';
+import { Store } from '../src/store.ts';
+import type { RunRecord } from '../src/store.ts';
+
+function git(cwd: string, ...args: string[]) {
+  execFileSync('git', args, { cwd, stdio: 'ignore' });
+}
+
+function makeRepo(kilnYml: string, files: Record<string, string> = {}) {
+  const repo = mkdtempSync(join(tmpdir(), 'kiln-repo-'));
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 'test@example.com');
+  git(repo, 'config', 'user.name', 'Test');
+  writeFileSync(join(repo, 'kiln.yml'), kilnYml);
+  for (const [name, body] of Object.entries(files)) {
+    mkdirSync(join(repo, name, '..'), { recursive: true });
+    writeFileSync(join(repo, name), body);
+  }
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'first');
+  return repo;
+}
+
+function setup(secrets: Record<string, string> = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'kiln-home-'));
+  const store = new Store(join(home, 'kiln.db'));
+  const runner = new Runner({
+    store,
+    home,
+    secrets: { get: async (_project, name) => secrets[name] },
+    keepAwake: false,
+    notify: false,
+  });
+  return { home, store, runner };
+}
+
+async function finished(runner: Runner, id: number): Promise<RunRecord> {
+  return new Promise((resolve) => {
+    const check = (run: RunRecord) => {
+      if (run.id === id && ['passed', 'failed', 'cancelled'].includes(run.status)) {
+        runner.off('run', check);
+        resolve(run);
+      }
+    };
+    runner.on('run', check);
+  });
+}
+
+test('masks secrets, including lines of multi-line ones', () => {
+  const mask = createMasker(['s3cr3t-value', 'line-one-of-key\nline-two-of-key', 'ab']);
+  assert.equal(mask('token=s3cr3t-value done'), 'token=•••• done');
+  assert.equal(mask('line-two-of-key'), '••••');
+  assert.equal(mask('ab stays, too short to hide'), 'ab stays, too short to hide');
+});
+
+test('runs each step in a clean clone, keeps artifacts, and hides secrets', async () => {
+  const repo = makeRepo(
+    `pipelines:
+  build:
+    secrets: [API_TOKEN]
+    env:
+      GREETING: hello
+    steps:
+      - name: Say hello
+        run: echo "$GREETING from $(git rev-parse --short HEAD)"
+      - name: Use the secret
+        run: echo "token is $API_TOKEN"
+      - name: Make the app
+        run: mkdir -p out && echo app > out/app.txt
+    artifacts:
+      - out/*.txt
+`,
+  );
+  writeFileSync(join(repo, 'uncommitted.txt'), 'not in the clone');
+  const { store, runner } = setup({ API_TOKEN: 'super-secret-123' });
+  const project = store.addProject(repo, 'Demo');
+
+  const queued = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
+  const run = await finished(runner, queued.id);
+
+  assert.equal(run.status, 'passed');
+  assert.equal(run.branch, 'main');
+  assert.match(run.commit ?? '', /^[0-9a-f]{40}$/);
+  const log = readFileSync(runner.logPath(run.id), 'utf8');
+  assert.match(log, /hello from [0-9a-f]{7}/);
+  assert.match(log, /token is ••••/);
+  assert.doesNotMatch(log, /super-secret-123/);
+  assert.deepEqual(run.artifacts, ['app.txt']);
+  assert.ok(existsSync(join(runner.artifactsDir(run.id), 'app.txt')));
+  assert.ok(!existsSync(join(runner.workspaceDir(project.id), 'uncommitted.txt')));
+});
+
+test('a failing step stops the run and is named', async () => {
+  const repo = makeRepo(`pipelines:
+  build:
+    steps:
+      - name: Fine
+        run: "true"
+      - name: Broken
+        run: exit 3
+      - name: Never
+        run: echo should-not-run
+`);
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const queued = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
+  const run = await finished(runner, queued.id);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.failedStep, 'Broken');
+  assert.doesNotMatch(readFileSync(runner.logPath(run.id), 'utf8'), /should-not-run/);
+});
+
+test('a missing secret fails before anything runs, with the fix', async () => {
+  const repo = makeRepo(`pipelines:
+  build:
+    secrets: [ASC_KEY_ID]
+    steps:
+      - run: echo ran
+`);
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const queued = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
+  const run = await finished(runner, queued.id);
+  assert.equal(run.status, 'failed');
+  assert.match(run.message ?? '', /ASC_KEY_ID/);
+  assert.doesNotMatch(readFileSync(runner.logPath(run.id), 'utf8'), /^ran$/m);
+});
+
+test('runs queue one at a time, and a running build can be cancelled', async () => {
+  const repo = makeRepo(`pipelines:
+  slow:
+    steps:
+      - run: sleep 30
+  quick:
+    steps:
+      - run: echo quick
+`);
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const slow = runner.enqueue({ projectId: project.id, pipeline: 'slow', trigger: 'manual' });
+  const quick = runner.enqueue({ projectId: project.id, pipeline: 'quick', trigger: 'manual' });
+  assert.equal(store.run(quick.id)?.status, 'queued');
+
+  const slowDone = finished(runner, slow.id);
+  const quickDone = finished(runner, quick.id);
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  runner.cancel(slow.id);
+  assert.equal((await slowDone).status, 'cancelled');
+  assert.equal((await quickDone).status, 'passed');
+});
+
+test('an unknown pipeline is refused straight away', () => {
+  const repo = makeRepo(`pipelines:
+  build:
+    steps:
+      - run: "true"
+`);
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  assert.throws(
+    () => runner.enqueue({ projectId: project.id, pipeline: 'nope', trigger: 'manual' }),
+    /no pipeline "nope"/i,
+  );
+});

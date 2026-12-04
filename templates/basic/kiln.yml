@@ -1,0 +1,15 @@
+# Kiln pipelines. Each pipeline is a list of shell steps run in order, in
+# Kiln's own clean copy of your repo. Docs: https://github.com/Apptalic/kiln
+name: My project
+
+pipelines:
+  checks:
+    title: Checks
+    # Build every time this branch moves. Remove to run by hand only.
+    watch: main
+    timeout: 30
+    steps:
+      - name: Install
+        run: npm ci
+      - name: Test
+        run: npm test

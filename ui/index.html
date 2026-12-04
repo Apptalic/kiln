@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kiln</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap"
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar" aria-label="Projects">
+        <a class="brand" href="#/">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 27h20M9 27V14a7 7 0 0 1 14 0v13" /><path d="M13 27v-6h6v6" /></svg>
+          <span>Kiln</span>
+        </a>
+        <nav id="projects"></nav>
+        <a class="add-project" href="#/add">+ Add project</a>
+      </aside>
+      <main id="main" tabindex="-1"></main>
+    </div>
+    <script src="app.js" type="module"></script>
+  </body>
+</html>
