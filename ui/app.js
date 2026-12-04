@@ -32,6 +32,11 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+/** Replaces an element's contents, skipping empty parts (which the DOM would print as "null"). */
+function fill(el, ...children) {
+  el.replaceChildren(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+}
+
 async function api(path, options = {}) {
   const response = await fetch(`/api${path}`, {
     ...options,
@@ -87,7 +92,7 @@ function shortSha(sha) {
 
 function renderNav() {
   const route = location.hash;
-  nav.replaceChildren(
+  fill(nav, 
     ...state.projects.map((project) => {
       const href = `#/p/${project.id}`;
       const last = project.lastRun;
@@ -143,44 +148,6 @@ function welcome() {
       h('li', {}, h('a', { href: '#/add' }, 'Add the project'), ' here.'),
       h('li', {}, 'Add its secrets, then press Run.'),
     ),
-  );
-}
-
-function addProjectView() {
-  const error = h('p', { class: 'error-text', role: 'alert' });
-  const path = h('input', {
-    name: 'path',
-    required: true,
-    placeholder: '/Users/you/code/my-app',
-    'aria-label': 'Project folder',
-    autocomplete: 'off',
-    spellcheck: 'false',
-  });
-  const name = h('input', { name: 'name', placeholder: 'Name (optional)', 'aria-label': 'Project name' });
-  const form = h(
-    'form',
-    {
-      onsubmit: async (event) => {
-        event.preventDefault();
-        error.textContent = '';
-        try {
-          const project = await api('/projects', { method: 'POST', body: { path: path.value, name: name.value } });
-          await loadState();
-          location.hash = `#/p/${project.id}`;
-        } catch (e) {
-          error.textContent = e.message;
-        }
-      },
-    },
-    h('div', { class: 'form-row' }, path, name, h('button', { class: 'primary', type: 'submit' }, 'Add project')),
-    error,
-  );
-  return h(
-    'section',
-    {},
-    h('h1', {}, 'Add a project'),
-    h('p', { class: 'eyebrow', style: 'margin-top:10px' }, 'The folder of a git repository that has a kiln.yml in it.'),
-    h('div', { style: 'margin-top:20px' }, form),
   );
 }
 
@@ -271,100 +238,622 @@ function runsTable(runs) {
   );
 }
 
-function secretsView(project) {
-  const rows = project.secrets.map((secret) => {
-    const row = h('div', { class: 'secret-row' });
-    const stateText = secret.set
-      ? `Set ${ago(secret.updatedAt)}`
-      : secret.optional
-        ? 'Optional: puts ✓ or ✗ on GitHub commits'
-        : 'Not set';
-    const fill = () => {
-      const value = h('textarea', {
-        'aria-label': `Value for ${secret.name}`,
-        placeholder: 'Paste the value, or load it from a file',
-        spellcheck: 'false',
-        autocomplete: 'off',
-      });
-      const file = h('input', {
-        type: 'file',
-        'aria-label': `Load ${secret.name} from a file`,
-        onchange: async () => {
-          const chosen = file.files?.[0];
-          if (!chosen) return;
-          if (secret.name.endsWith('_B64')) {
-            const bytes = new Uint8Array(await chosen.arrayBuffer());
-            let binary = '';
-            bytes.forEach((b) => (binary += String.fromCharCode(b)));
-            value.value = btoa(binary);
-          } else {
-            value.value = await chosen.text();
-          }
-        },
-      });
-      const form = h(
+const KIND_LABEL = {
+  flutter: 'Flutter app',
+  ios: 'iOS app',
+  android: 'Android app',
+  expo: 'Expo app',
+  'react-native': 'React Native app',
+  web: 'Web app',
+  unknown: 'Unrecognised project',
+};
+
+function addProjectView() {
+  const view = h('section', { class: 'wizard' });
+  const steps = h('ol', { class: 'steps', 'aria-label': 'Steps' });
+  const body = h('div');
+  const markStep = (n) =>
+    fill(steps, 
+      ...['Choose the folder', 'Check what Kiln found', 'Choose what to ship'].map((label, i) =>
+        h('li', { 'aria-current': i === n ? 'step' : false, class: i < n ? 'done' : '' }, label),
+      ),
+    );
+  view.append(h('h1', {}, 'Add a project'), steps, body);
+
+  async function browse(path) {
+    markStep(0);
+    const error = h('p', { class: 'error-text', role: 'alert' });
+    let listing;
+    try {
+      listing = await api(`/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`);
+    } catch (e) {
+      fill(body, h('div', { class: 'note bad' }, e.message));
+      return;
+    }
+    const typed = h('input', {
+      value: listing.display,
+      'aria-label': 'Folder',
+      spellcheck: 'false',
+      autocomplete: 'off',
+    });
+    fill(body, 
+      h('p', { class: 'lede' }, 'Pick your app’s folder: the git repository with its code. Kiln reads it and sets everything up.'),
+      h(
         'form',
         {
-          onsubmit: async (event) => {
-            event.preventDefault();
+          class: 'form-row',
+          onsubmit: (e) => {
+            e.preventDefault();
+            browse(typed.value);
+          },
+        },
+        typed,
+        h('button', { type: 'submit' }, 'Go'),
+      ),
+      error,
+      h(
+        'div',
+        { class: 'panel folder-list' },
+        listing.parent
+          ? h('button', { type: 'button', class: 'folder up', onclick: () => browse(listing.parent) }, '↑ Up one folder')
+          : null,
+        listing.entries.length === 0 ? h('p', { class: 'empty-row' }, 'No folders here.') : null,
+        listing.entries.map((entry) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: `folder${entry.isRepo ? ' repo' : ''}`,
+              onclick: () => (entry.isRepo ? inspect(entry.path) : browse(entry.path)),
+            },
+            h('span', { class: 'folder-name' }, entry.name),
+            entry.isRepo ? h('span', { class: 'tag' }, 'git project') : null,
+          ),
+        ),
+      ),
+      listing.isRepo
+        ? h('div', { class: 'actions-row' }, h('button', { class: 'primary', onclick: () => inspect(listing.path) }, 'Use this folder'))
+        : null,
+    );
+  }
+
+  async function inspect(path) {
+    markStep(1);
+    fill(body, h('p', { class: 'lede' }, 'Looking at the project…'));
+    let found;
+    try {
+      found = await api('/detect', { method: 'POST', body: { path } });
+    } catch (e) {
+      fill(body, h('div', { class: 'note bad' }, e.message), h('button', { onclick: () => browse(path) }, 'Back'));
+      return;
+    }
+    if (found.added) {
+      fill(body, 
+        h('div', { class: 'note' }, `${found.name} is already in Kiln.`),
+        h('a', { class: 'button primary', href: `#/p/${found.added}` }, `Open ${found.name}`),
+      );
+      return;
+    }
+    const facts = [
+      ['Kind', KIND_LABEL[found.kind]],
+      ['Name', found.name],
+      found.ios?.bundleId && ['iOS bundle ID', found.ios.bundleId],
+      found.ios?.teamId && ['Apple team', found.ios.teamId],
+      found.android?.packageName && ['Android package', found.android.packageName],
+      found.flavors.length && ['Flavours', found.flavors.join(', ')],
+      found.fastlane.exists && ['fastlane', `Already set up (${found.fastlane.lanes.join(', ') || 'no lanes'})`],
+    ].filter(Boolean);
+    const card = h(
+      'div',
+      { class: 'panel found' },
+      h('div', { class: 'found-kind' }, KIND_LABEL[found.kind]),
+      h(
+        'dl',
+        { class: 'found-facts' },
+        facts.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))),
+      ),
+    );
+    const back = h('button', { type: 'button', onclick: () => browse(found.path) }, 'Back');
+    const addAsIs = h(
+      'button',
+      {
+        class: found.supported ? '' : 'primary',
+        onclick: async () => {
+          try {
+            const project = await api('/projects', { method: 'POST', body: { path: found.path } });
+            await loadState();
+            location.hash = `#/p/${project.id}`;
+          } catch (e) {
+            toast(e.message);
+          }
+        },
+      },
+      'Use the kiln.yml that’s there',
+    );
+    if (!found.supported) {
+      fill(body, 
+        card,
+        h('div', { class: 'note warn' }, found.notSupportedReason),
+        h('div', { class: 'actions-row' }, back, found.hasConfig ? addAsIs : null),
+      );
+      return;
+    }
+    fill(body, 
+      card,
+      found.hasConfig
+        ? h('div', { class: 'note' }, 'This project already has a kiln.yml. Use it as it is, or set it up again (Kiln shows what it would write first).')
+        : null,
+      h(
+        'div',
+        { class: 'actions-row' },
+        back,
+        found.hasConfig ? addAsIs : null,
+        h('button', { class: 'primary', onclick: () => choose(found) }, found.hasConfig ? 'Set it up again' : 'Next'),
+      ),
+    );
+  }
+
+  function choose(found) {
+    markStep(2);
+    const box = (key, label, sub, enabled) => {
+      const input = h('input', { type: 'checkbox', checked: enabled, disabled: !enabled, name: key });
+      return {
+        input,
+        el: h(
+          'label',
+          { class: `choice${enabled ? '' : ' off'}` },
+          input,
+          h('span', {}, h('strong', {}, label), h('span', { class: 'sub' }, sub)),
+        ),
+      };
+    };
+    const checks = box('checks', 'Run the tests', 'Analyze and test, by hand or before each beta.', true);
+    const ios = box(
+      'ios',
+      'iOS → TestFlight',
+      found.ios ? `Builds ${found.ios.bundleId ?? 'the app'} and sends it to TestFlight.` : 'No iOS app found in this project.',
+      Boolean(found.ios),
+    );
+    const android = box(
+      'android',
+      'Android → Google Play internal testing',
+      found.android ? `Builds ${found.android.packageName ?? 'the app'} and sends it to Play.` : 'No Android app found in this project.',
+      Boolean(found.android),
+    );
+    const watch = h('input', { value: 'beta', 'aria-label': 'Branch that builds betas', spellcheck: 'false' });
+    const flavor = found.flavors.length
+      ? h(
+          'select',
+          { 'aria-label': 'Flavour to ship' },
+          found.flavors.map((f) => h('option', { value: f, selected: f === 'prod' || (f === found.flavors[0] && !found.flavors.includes('prod')) }, f)),
+        )
+      : null;
+    const preview = h('div', { class: 'preview' });
+    const error = h('p', { class: 'error-text', role: 'alert' });
+    const choices = () => ({
+      checks: checks.input.checked,
+      ios: ios.input.checked,
+      android: android.input.checked,
+      watch: watch.value.trim(),
+      flavor: flavor?.value,
+    });
+    const showPreview = async () => {
+      error.textContent = '';
+      try {
+        const setup = await api('/setup/preview', { method: 'POST', body: { path: found.path, choices: choices() } });
+        fill(preview, 
+          h('details', {}, h('summary', {}, 'kiln.yml'), h('pre', { class: 'code' }, setup.kilnYml)),
+          setup.fastfile
+            ? h('details', {}, h('summary', {}, 'fastlane/Fastfile'), h('pre', { class: 'code' }, setup.fastfile))
+            : setup.missingLanes.length
+              ? h('div', { class: 'note warn' }, `Your existing Fastfile is kept. It needs these lanes: ${setup.missingLanes.join(', ')}.`)
+              : h('p', { class: 'sub' }, 'Your existing Fastfile is kept.'),
+        );
+      } catch (e) {
+        fill(preview, );
+        error.textContent = e.message;
+      }
+    };
+    for (const input of [checks.input, ios.input, android.input, watch, flavor].filter(Boolean)) {
+      input.addEventListener('change', showPreview);
+    }
+    const go = h(
+      'button',
+      {
+        class: 'primary',
+        onclick: async (event) => {
+          event.currentTarget.disabled = true;
+          try {
+            const done = await api('/setup', {
+              method: 'POST',
+              body: { path: found.path, choices: choices(), overwrite: found.hasConfig },
+            });
+            await loadState();
+            location.hash = `#/p/${done.project.id}/secrets`;
+            toast(done.wroteFastfile ? 'Wrote kiln.yml and fastlane/Fastfile. Now add the keys.' : 'Wrote kiln.yml. Now add the keys.');
+          } catch (e) {
+            error.textContent = e.message;
+            event.currentTarget.disabled = false;
+          }
+        },
+      },
+      `Set up ${found.name}`,
+    );
+    fill(body, 
+      h('div', { class: 'choices' }, checks.el, ios.el, android.el),
+      h(
+        'div',
+        { class: 'settings-grid' },
+        h('label', {}, h('span', { class: 'sub' }, 'Build betas whenever this branch changes'), watch),
+        flavor ? h('label', {}, h('span', { class: 'sub' }, 'Flavour to ship'), flavor) : null,
+      ),
+      h('h2', {}, 'What Kiln will write'),
+      preview,
+      error,
+      h('div', { class: 'actions-row' }, h('button', { onclick: () => inspect(found.path) }, 'Back'), go),
+    );
+    showPreview();
+  }
+
+  browse();
+  return view;
+}
+
+// ---- Keys ---------------------------------------------------------------
+
+function dropZone({ label, hint, accept, binary, onFile }) {
+  const input = h('input', { type: 'file', accept, class: 'sr-only', tabindex: '-1' });
+  const zone = h(
+    'div',
+    {
+      class: 'drop',
+      role: 'button',
+      tabindex: '0',
+      'aria-label': `${label}: drop a file or press to choose one`,
+      onclick: () => input.click(),
+      onkeydown: (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), input.click()),
+      ondragover: (e) => {
+        e.preventDefault();
+        zone.classList.add('over');
+      },
+      ondragleave: () => zone.classList.remove('over'),
+      ondrop: (e) => {
+        e.preventDefault();
+        zone.classList.remove('over');
+        const file = e.dataTransfer?.files?.[0];
+        if (file) read(file);
+      },
+    },
+    h('strong', {}, label),
+    h('span', { class: 'sub' }, hint),
+    input,
+  );
+  async function read(file) {
+    try {
+      if (binary) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let text = '';
+        bytes.forEach((b) => (text += String.fromCharCode(b)));
+        await onFile(file.name, btoa(text));
+      } else {
+        await onFile(file.name, await file.text());
+      }
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+  input.addEventListener('change', () => input.files?.[0] && read(input.files[0]));
+  return zone;
+}
+
+async function saveSecret(project, name, value) {
+  await api(`/projects/${project.id}/secrets/${name}`, { method: 'PUT', body: { value } });
+}
+
+function secretStatus(project, names) {
+  return h(
+    'ul',
+    { class: 'secret-states' },
+    names.map((name) => {
+      const s = project.secrets.find((x) => x.name === name);
+      return h(
+        'li',
+        { class: s?.set ? 'set' : 'missing' },
+        h('span', { class: 'glyph', 'aria-hidden': 'true' }, s?.set ? '✓' : '○'),
+        `${s?.label ?? name}: `,
+        s?.set ? 'added' : 'not added yet',
+      );
+    }),
+  );
+}
+
+function testButton(project, target, label) {
+  const result = h('p', { class: 'test-result', role: 'status' });
+  const button = h(
+    'button',
+    {
+      onclick: async () => {
+        button.disabled = true;
+        result.className = 'test-result';
+        result.textContent = 'Checking…';
+        try {
+          const outcome = await api(`/projects/${project.id}/test/${target}`, { method: 'POST' });
+          result.className = `test-result ${outcome.ok ? 'ok' : 'bad'}`;
+          result.textContent = `${outcome.ok ? '✓' : '✗'} ${outcome.message}`;
+        } catch (e) {
+          result.className = 'test-result bad';
+          result.textContent = `✗ ${e.message}`;
+        } finally {
+          button.disabled = false;
+        }
+      },
+    },
+    label,
+  );
+  return h('div', { class: 'test-row' }, button, result);
+}
+
+function appStoreCard(project) {
+  const names = ['ASC_KEY_P8', 'ASC_KEY_ID', 'ASC_ISSUER_ID'];
+  const p8 = project.secrets.find((s) => s.name === 'ASC_KEY_P8');
+  const issuer = h('input', {
+    placeholder: '69a6de8f-1234-5678-9abc-def012345678',
+    'aria-label': 'Issuer ID',
+    spellcheck: 'false',
+    autocomplete: 'off',
+  });
+  return h(
+    'section',
+    { class: 'key-card panel' },
+    h('h3', {}, 'App Store Connect'),
+    h(
+      'p',
+      { class: 'sub' },
+      p8.help,
+      ' ',
+      h('a', { href: p8.link, target: '_blank', rel: 'noopener' }, 'Open App Store Connect ↗'),
+    ),
+    dropZone({
+      label: 'Drop the .p8 key here',
+      hint: 'or press to choose it. The Key ID is read from its name.',
+      accept: '.p8',
+      onFile: async (name, text) => {
+        if (!/-----BEGIN PRIVATE KEY-----/.test(text)) throw new Error('That doesn’t look like an App Store Connect .p8 key.');
+        const keyId = name.match(/AuthKey_([A-Z0-9]{10})\.p8$/)?.[1];
+        await saveSecret(project, 'ASC_KEY_P8', text.trim());
+        if (keyId) await saveSecret(project, 'ASC_KEY_ID', keyId);
+        toast(keyId ? `Saved key ${keyId}.` : 'Saved the key. Add its Key ID below.');
+        route(true);
+      },
+    }),
+    h(
+      'form',
+      {
+        class: 'form-row',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          if (!/^[0-9a-f-]{36}$/i.test(issuer.value.trim())) return toast('An issuer ID looks like 69a6de8f-1234-5678-9abc-def012345678.');
+          await saveSecret(project, 'ASC_ISSUER_ID', issuer.value.trim());
+          toast('Saved the issuer ID.');
+          route(true);
+        },
+      },
+      issuer,
+      h('button', { type: 'submit' }, 'Save issuer ID'),
+    ),
+    secretStatus(project, names),
+    names.every((n) => project.secrets.find((s) => s.name === n)?.set) && project.app?.bundleId
+      ? testButton(project, 'appstore', 'Test connection')
+      : null,
+  );
+}
+
+function playCard(project) {
+  const play = project.secrets.find((s) => s.name === 'PLAY_JSON_KEY');
+  return h(
+    'section',
+    { class: 'key-card panel' },
+    h('h3', {}, 'Google Play'),
+    h('p', { class: 'sub' }, play.help, ' ', h('a', { href: play.link, target: '_blank', rel: 'noopener' }, 'Open Play Console ↗')),
+    dropZone({
+      label: 'Drop the service account .json here',
+      hint: 'or press to choose it.',
+      accept: '.json,application/json',
+      onFile: async (_name, text) => {
+        let key;
+        try {
+          key = JSON.parse(text);
+        } catch {
+          throw new Error('That file isn’t JSON.');
+        }
+        if (key.type !== 'service_account' || !key.client_email) {
+          throw new Error('That isn’t a Google service account key. It should contain "type": "service_account".');
+        }
+        await saveSecret(project, 'PLAY_JSON_KEY', text.trim());
+        toast(`Saved. In Play Console, give ${key.client_email} “Release apps to testing tracks”.`);
+        route(true);
+      },
+    }),
+    secretStatus(project, ['PLAY_JSON_KEY']),
+    play.set && project.app?.packageName ? testButton(project, 'play', 'Test connection') : null,
+  );
+}
+
+function uploadKeyCard(project) {
+  const names = ['ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'];
+  const info = project.secrets.find((s) => s.name === 'ANDROID_KEYSTORE_B64');
+  const holder = h('div');
+  let keystore;
+  const ask = () => {
+    const password = h('input', { type: 'password', 'aria-label': 'Key store password', autocomplete: 'off' });
+    const keyPassword = h('input', { type: 'password', 'aria-label': 'Key password', autocomplete: 'off', placeholder: 'Same as the store password' });
+    const choices = h('div', { class: 'aliases' });
+    const error = h('p', { class: 'error-text', role: 'alert' });
+    fill(holder, 
+      h('p', { class: 'sub' }, `${keystore.name} is ready. Enter its password to see the keys inside.`),
+      h(
+        'form',
+        {
+          class: 'form-row',
+          onsubmit: async (e) => {
+            e.preventDefault();
+            error.textContent = '';
             try {
-              await api(`/projects/${project.id}/secrets/${secret.name}`, {
-                method: 'PUT',
-                body: { value: value.value },
-              });
-              toast(`Saved ${secret.name}.`);
+              const { aliases } = await api('/keystore', { method: 'POST', body: { base64: keystore.base64, password: password.value } });
+              fill(choices, 
+                h('p', { class: 'sub' }, 'Pick the upload key. Its SHA-1 should match Play Console → App integrity → Upload key certificate.'),
+                ...aliases.map((a, i) =>
+                  h(
+                    'label',
+                    { class: 'choice' },
+                    h('input', { type: 'radio', name: 'alias', value: a.alias, checked: i === 0 }),
+                    h('span', {}, h('strong', {}, a.alias), h('span', { class: 'sub mono' }, `SHA-1 ${a.sha1 ?? 'unknown'}`)),
+                  ),
+                ),
+                h('label', { class: 'stacked' }, h('span', { class: 'sub' }, 'Key password'), keyPassword),
+                h(
+                  'button',
+                  {
+                    class: 'primary',
+                    type: 'button',
+                    onclick: async () => {
+                      const alias = choices.querySelector('input[name=alias]:checked')?.value;
+                      await saveSecret(project, 'ANDROID_KEYSTORE_B64', keystore.base64);
+                      await saveSecret(project, 'ANDROID_KEYSTORE_PASSWORD', password.value);
+                      await saveSecret(project, 'ANDROID_KEY_ALIAS', alias);
+                      await saveSecret(project, 'ANDROID_KEY_PASSWORD', keyPassword.value || password.value);
+                      toast('Saved the upload key.');
+                      route(true);
+                    },
+                  },
+                  'Save upload key',
+                ),
+              );
+            } catch (err) {
+              error.textContent = err.message;
+            }
+          },
+        },
+        password,
+        h('button', { type: 'submit' }, 'Open'),
+      ),
+      error,
+      choices,
+    );
+    password.focus();
+  };
+  holder.append(
+    dropZone({
+      label: 'Drop the upload key store here',
+      hint: '.jks or .keystore, or press to choose it.',
+      accept: '.jks,.keystore',
+      binary: true,
+      onFile: async (name, base64) => {
+        keystore = { name, base64 };
+        ask();
+      },
+    }),
+  );
+  return h(
+    'section',
+    { class: 'key-card panel' },
+    h('h3', {}, 'Android upload key'),
+    h('p', { class: 'sub' }, info.help),
+    holder,
+    secretStatus(project, names),
+  );
+}
+
+function otherSecretRow(project, secret) {
+  const row = h('div', { class: 'secret-row' });
+  const stateText = secret.set ? `Added ${ago(secret.updatedAt)}` : secret.optional ? 'Optional' : 'Not added yet';
+  const fill = () => {
+    const value = h(secret.hidden ? 'input' : 'textarea', {
+      type: secret.hidden ? 'password' : undefined,
+      'aria-label': `Value for ${secret.label}`,
+      spellcheck: 'false',
+      autocomplete: 'off',
+    });
+    row.append(
+      h(
+        'form',
+        {
+          onsubmit: async (e) => {
+            e.preventDefault();
+            try {
+              await saveSecret(project, secret.name, value.value);
+              toast(`Saved ${secret.label}.`);
               route(true);
-            } catch (e) {
-              toast(e.message);
+            } catch (err) {
+              toast(err.message);
             }
           },
         },
         value,
-        h('div', { class: 'form-row' }, file, h('button', { class: 'primary', type: 'submit' }, 'Save')),
-      );
-      row.append(form);
-      value.focus();
-    };
-    row.append(
-      h(
-        'div',
-        {},
-        h('div', { class: 'name' }, secret.name),
-        h('div', { class: `state${!secret.set && secret.required ? ' missing' : ''}` }, stateText),
-      ),
-      h(
-        'div',
-        { class: 'actions' },
-        h('button', { type: 'button', onclick: (e) => ((e.currentTarget.disabled = true), fill()) }, secret.set ? 'Replace' : 'Set'),
-        secret.set
-          ? h(
-              'button',
-              {
-                type: 'button',
-                class: 'danger',
-                onclick: async () => {
-                  if (!confirm(`Remove ${secret.name}? Builds that need it will fail until it's set again.`)) return;
-                  await api(`/projects/${project.id}/secrets/${secret.name}`, { method: 'DELETE' });
-                  route(true);
-                },
-              },
-              'Remove',
-            )
-          : null,
+        h('div', { class: 'form-row' }, h('button', { class: 'primary', type: 'submit' }, 'Save')),
       ),
     );
-    return row;
-  });
+    value.focus();
+  };
+  row.append(
+    h(
+      'div',
+      {},
+      h('div', { class: 'name' }, secret.label),
+      h('div', { class: 'state sub' }, secret.help, secret.link ? [' ', h('a', { href: secret.link, target: '_blank', rel: 'noopener' }, 'Open ↗')] : null),
+      h('div', { class: `state${!secret.set && secret.required ? ' missing' : ''}` }, stateText),
+    ),
+    h(
+      'div',
+      { class: 'actions' },
+      h('button', { type: 'button', onclick: (e) => ((e.currentTarget.disabled = true), fill()) }, secret.set ? 'Replace' : 'Add'),
+      secret.set
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'danger',
+              onclick: async () => {
+                if (!confirm(`Remove ${secret.label}? Builds that need it will fail until it's added again.`)) return;
+                await api(`/projects/${project.id}/secrets/${secret.name}`, { method: 'DELETE' });
+                route(true);
+              },
+            },
+            'Remove',
+          )
+        : null,
+    ),
+  );
+  return row;
+}
+
+function secretsView(project) {
+  const has = (name) => project.secrets.some((s) => s.name === name && s.required);
+  const grouped = new Set([
+    'ASC_KEY_P8', 'ASC_KEY_ID', 'ASC_ISSUER_ID', 'PLAY_JSON_KEY',
+    'ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD',
+  ]);
+  const others = project.secrets.filter((s) => !grouped.has(s.name) || !s.required);
+  const missing = project.secrets.filter((s) => s.required && !s.set).length;
   return h(
     'section',
     {},
     h(
       'p',
-      { class: 'note' },
-      `Secrets are kept in your ${state.secretsKind ?? 'Keychain'} and handed to a build only while it runs. Kiln never shows them again, and hides them in logs. `,
-      'Files can be loaded straight in; names ending in _B64 are base64-encoded for you.',
+      { class: `note${missing ? ' warn' : ''}` },
+      missing
+        ? `${missing} ${missing === 1 ? 'key is' : 'keys are'} still needed before the builds can run. `
+        : 'Every key this project needs is added. ',
+      `Keys are kept in your ${state.secretsKind ?? 'Keychain'} and handed to a build only while it runs. Kiln never shows them again, and hides them in logs.`,
     ),
-    h('div', { class: 'panel', style: 'margin-top:16px' }, rows),
+    h(
+      'div',
+      { class: 'key-cards' },
+      has('ASC_KEY_P8') ? appStoreCard(project) : null,
+      has('PLAY_JSON_KEY') ? playCard(project) : null,
+      has('ANDROID_KEYSTORE_B64') ? uploadKeyCard(project) : null,
+    ),
+    others.length ? [h('h2', {}, 'Other keys'), h('div', { class: 'panel' }, others.map((s) => otherSecretRow(project, s)))] : null,
   );
 }
 
@@ -469,7 +958,7 @@ async function runView(id) {
   const head = h('div');
   const renderHead = (current) => {
     const live = current.status === 'running' || current.status === 'queued';
-    head.replaceChildren(h('div', {},
+    fill(head, h('div', {},
       h(
         'p',
         { class: 'eyebrow' },
@@ -598,7 +1087,7 @@ async function route(quiet = false) {
   }
   current?.cleanup?.();
   current = view;
-  main.replaceChildren(view);
+  fill(main, view);
   renderNav();
   if (!quiet) main.focus({ preventScroll: true });
 }
@@ -609,7 +1098,7 @@ window.addEventListener('hashchange', () => route());
   try {
     await loadState();
   } catch (e) {
-    main.replaceChildren(h('div', { class: 'note bad', role: 'alert' }, e.message));
+    fill(main, h('div', { class: 'note bad', role: 'alert' }, e.message));
     return;
   }
   await route();

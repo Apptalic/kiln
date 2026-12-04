@@ -26,6 +26,7 @@ KILN_HOME=/tmp/kiln-dev npm start -- --port 4499
 - **The UI** (`ui/`) is plain HTML, CSS and JavaScript. Add values to the page as text, never as HTML.
 - **Words people see** should be plain: say what happened and what to do next.
 - Run `npm test` and `npm run typecheck` before opening a pull request.
+- Keychain tests touch your real login Keychain, so they only run when asked: `KILN_TEST_KEYCHAIN=1 npm test`.
 
 ## Security
 

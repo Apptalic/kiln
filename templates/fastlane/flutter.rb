@@ -1,4 +1,4 @@
-# Beta lanes for a Flutter app, run by Kiln. Fill in the ids below.
+# Beta lanes for a Flutter app, written by Kiln. Edit freely.
 # Secrets arrive as environment variables from Kiln (your Keychain):
 #   iOS:     ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (the .p8 file's contents)
 #   Android: PLAY_JSON_KEY (the service account JSON), ANDROID_KEYSTORE_B64
@@ -8,12 +8,12 @@
 require 'base64'
 require 'tmpdir'
 
-IOS_BUNDLE_ID = 'com.example.app'
-IOS_SCHEME = 'Runner'
-IOS_CONFIGURATION = 'Release'
-IOS_TEAM_ID = 'ABCDE12345'
-ANDROID_PACKAGE = 'com.example.app'
-FLUTTER_ARGS = [] # e.g. ['--flavor', 'prod']
+IOS_BUNDLE_ID = '{{IOS_BUNDLE_ID}}'
+IOS_SCHEME = '{{IOS_SCHEME}}'
+IOS_CONFIGURATION = '{{IOS_CONFIGURATION}}'
+IOS_TEAM_ID = '{{IOS_TEAM_ID}}'
+ANDROID_PACKAGE = '{{ANDROID_PACKAGE}}'
+FLUTTER_ARGS = {{FLUTTER_ARGS}}
 
 ROOT = File.expand_path('..', __dir__)
 

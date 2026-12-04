@@ -39,22 +39,32 @@ npm install -g kiln-ci
 
 ## Quick start
 
-1. Add a `kiln.yml` to your project. Kiln sees a Flutter app and adds a fastlane `Fastfile` too:
-
-   ```bash
-   cd ~/code/my-app
-   kiln init
-   ```
-
-2. Start Kiln. It opens in your browser:
+1. Start Kiln. It opens in your browser:
 
    ```bash
    kiln
    ```
 
-3. Click **Add project** and pick your project folder.
-4. Fill in the secrets it asks for under **Secrets**.
-5. Press **Run**.
+2. Click **Add project** and pick your app's folder. Kiln works out what kind of app it is (Flutter, native iOS or native Android), finds its bundle ID, package name, Apple team and flavours, and asks what to ship:
+
+   - ☑ Run the tests
+   - ☑ iOS → TestFlight
+   - ☑ Android → Google Play internal testing
+
+   It shows the `kiln.yml` and fastlane `Fastfile` it will write before writing them. An existing Fastfile is never overwritten.
+
+3. Add the keys by dropping the files in: the App Store Connect `.p8`, the Google Play service-account `.json` and the Android upload `.jks`. Kiln reads what it can from them (the Key ID, the account's email, the key's fingerprint) and tells you where to get anything that's missing.
+4. Press **Test connection** to check the keys with Apple and Google before the first build.
+5. Press **Run**, or merge into the branch you chose, and the build starts.
+
+From the terminal, `kiln init` does step 2 the same way.
+
+| App | Set up for you |
+|---|---|
+| Flutter | Tests, TestFlight, Play internal testing |
+| Native iOS (Swift / Objective-C) | Tests, TestFlight |
+| Native Android (Kotlin / Java) | Tests, Play internal testing |
+| React Native, Expo, web | Not yet ([#10](https://github.com/Apptalic/kiln/issues/10), [#14](https://github.com/Apptalic/kiln/issues/14)). Write `kiln.yml` by hand for now. |
 
 To keep Kiln running in the background from login, so watched branches always build:
 
@@ -120,7 +130,7 @@ pipelines:
 | Command | What it does |
 |---|---|
 | `kiln` | Start Kiln and open it in your browser |
-| `kiln init [--flutter]` | Add a `kiln.yml` (and a Fastfile for Flutter) |
+| `kiln init [--watch BRANCH] [--flavor NAME]` | Look at this project and write its `kiln.yml` and Fastfile |
 | `kiln add [path]` | Add a project |
 | `kiln run PIPELINE [--branch B] [--here]` | Run now and print the log |
 | `kiln secret set NAME` | Save a secret. Typed hidden, or piped: `kiln secret set ASC_KEY_P8 < AuthKey.p8` |

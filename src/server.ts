@@ -1,11 +1,16 @@
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_FILE, loadConfig } from './config.ts';
+import { keystoreAliases, testAppStoreConnect, testGooglePlay } from './connect.ts';
+import { detectProject } from './detect.ts';
+import { describeSecret, generateSetup } from './generate.ts';
+import type { SetupChoices } from './generate.ts';
 import type { LogEvent, Runner } from './runner.ts';
 import type { SecretStore } from './secrets.ts';
 import type { RunRecord, Store } from './store.ts';
@@ -18,6 +23,8 @@ export interface ServerOptions {
   secrets: SecretStore;
   token: string;
   port: number;
+  /** The folder the folder browser and setup may use. Defaults to your home folder. */
+  root?: string;
 }
 
 const UI_DIR = fileURLToPath(new URL('../ui/', import.meta.url));
@@ -78,6 +85,39 @@ export function startServer(options: ServerOptions): Promise<Server> {
   const { store, runner, watcher, secrets, token, port } = options;
   let allowedHosts = new Set<string>();
 
+
+  function inHome(raw: unknown): string {
+    const home = options.root ?? homedir();
+    const text = String(raw ?? '').trim().replace(/^~(?=\/|$)/, home);
+    const path = resolve(text || home);
+    if (path !== home && !path.startsWith(`${home}${sep}`)) {
+      throw new HttpError(400, 'Kiln only looks inside your home folder.');
+    }
+    return path;
+  }
+
+  function choicesFrom(raw: unknown): SetupChoices {
+    const c = (raw ?? {}) as Record<string, unknown>;
+    const branch = typeof c.watch === 'string' && /^[\w./-]+$/.test(c.watch.trim()) ? c.watch.trim() : undefined;
+    return {
+      checks: c.checks === true,
+      ios: c.ios === true,
+      android: c.android === true,
+      watch: branch,
+      flavor: typeof c.flavor === 'string' ? c.flavor : undefined,
+    };
+  }
+
+  async function secretValues(projectId: number, names: string[]) {
+    const values: Record<string, string> = {};
+    for (const name of names) {
+      const value = await secrets.get(projectId, name);
+      if (!value) throw new HttpError(400, `Add ${describeSecret(name).label} first.`);
+      values[name] = value;
+    }
+    return values;
+  }
+
   async function projectDetail(id: number) {
     const project = store.project(id);
     if (!project) throw new HttpError(404, 'No such project.');
@@ -98,6 +138,7 @@ export function startServer(options: ServerOptions): Promise<Server> {
     } catch (e) {
       error = (e as Error).message;
     }
+    const app = await detectProject(project.path).catch(() => undefined);
     const saved = store.secretNames(id);
     const names = [...new Set([...required, ...saved.map((s) => s.name), 'GITHUB_TOKEN'])].sort();
     const home = homedir();
@@ -105,11 +146,13 @@ export function startServer(options: ServerOptions): Promise<Server> {
       ...project,
       displayPath: project.path.startsWith(`${home}/`) ? `~${project.path.slice(home.length)}` : project.path,
       configFile: CONFIG_FILE,
+      app: app && { kind: app.kind, bundleId: app.ios?.bundleId, packageName: app.android?.packageName },
       exists: existsSync(project.path),
       pipelines,
       error,
       watch: watcher.status(id),
       secrets: names.map((name) => ({
+        ...describeSecret(name),
         name,
         required: required.includes(name),
         optional: name === 'GITHUB_TOKEN' && !required.includes(name),
@@ -170,6 +213,68 @@ export function startServer(options: ServerOptions): Promise<Server> {
     }
     if (parts[0] === 'events' && method === 'GET') return streamEvents(req, res);
 
+
+    if (parts[0] === 'browse' && method === 'GET') {
+      const path = inHome(url.searchParams.get('path'));
+      if (!existsSync(path) || !statSync(path).isDirectory()) throw new HttpError(404, `There's no folder at "${path}".`);
+      const entries = readdirSync(path, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules' && e.name !== 'Library')
+        .map((e) => ({ name: e.name, path: join(path, e.name), isRepo: existsSync(join(path, e.name, '.git')) }))
+        .sort((a, b) => Number(b.isRepo) - Number(a.isRepo) || a.name.localeCompare(b.name));
+      const home = options.root ?? homedir();
+      return send(res, 200, {
+        path,
+        display: path === home ? '~' : path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path,
+        parent: path === home ? null : dirname(path),
+        isRepo: existsSync(join(path, '.git')),
+        entries,
+      });
+    }
+    if (parts[0] === 'detect' && method === 'POST') {
+      const path = inHome((await readJson(req)).path);
+      if (!existsSync(join(path, '.git'))) throw new HttpError(400, 'That folder is not a git repository.');
+      return send(res, 200, {
+        ...(await detectProject(path)),
+        path,
+        hasConfig: existsSync(join(path, CONFIG_FILE)),
+        added: store.projectByPath(path)?.id,
+      });
+    }
+    if (parts[0] === 'setup' && method === 'POST') {
+      const body = await readJson(req);
+      const path = inHome(body.path);
+      if (!existsSync(join(path, '.git'))) throw new HttpError(400, 'That folder is not a git repository.');
+      const detected = await detectProject(path);
+      if (!detected.supported) throw new HttpError(400, detected.notSupportedReason ?? 'This app can’t be set up yet.');
+      let setup;
+      try {
+        setup = generateSetup(detected, choicesFrom(body.choices));
+      } catch (error) {
+        throw new HttpError(400, (error as Error).message);
+      }
+      if (parts[1] === 'preview') return send(res, 200, setup);
+      if (existsSync(join(path, CONFIG_FILE)) && body.overwrite !== true) {
+        throw new HttpError(409, `${CONFIG_FILE} already exists in this project.`);
+      }
+      await writeFile(join(path, CONFIG_FILE), setup.kilnYml);
+      if (setup.fastfile) {
+        await mkdir(join(path, 'fastlane'), { recursive: true });
+        await writeFile(join(path, 'fastlane', 'Fastfile'), setup.fastfile);
+      }
+      const project = store.addProject(path, detected.name);
+      return send(res, 201, { project, missingLanes: setup.missingLanes, wroteFastfile: Boolean(setup.fastfile) });
+    }
+    if (parts[0] === 'keystore' && method === 'POST') {
+      const body = await readJson(req);
+      if (typeof body.base64 !== 'string' || typeof body.password !== 'string') {
+        throw new HttpError(400, 'Add the key store file and its password.');
+      }
+      try {
+        return send(res, 200, { aliases: await keystoreAliases(body.base64, body.password) });
+      } catch (error) {
+        throw new HttpError(400, (error as Error).message);
+      }
+    }
     if (parts[0] === 'projects') {
       if (parts.length === 1 && method === 'POST') {
         const body = await readJson(req);
@@ -203,6 +308,23 @@ export function startServer(options: ServerOptions): Promise<Server> {
           return send(res, 201, run);
         } catch (error) {
           throw new HttpError(400, (error as Error).message);
+        }
+      }
+      if (parts[2] === 'test' && method === 'POST') {
+        const project = store.project(id);
+        if (!project) throw new HttpError(404, 'No such project.');
+        const detected = await detectProject(project.path);
+        if (parts[3] === 'appstore') {
+          if (!detected.ios?.bundleId) throw new HttpError(400, 'Kiln couldn’t find this app’s iOS bundle ID.');
+          const v = await secretValues(id, ['ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_KEY_P8']);
+          return send(res, 200, await testAppStoreConnect({
+            keyId: v.ASC_KEY_ID, issuerId: v.ASC_ISSUER_ID, p8: v.ASC_KEY_P8, bundleId: detected.ios.bundleId,
+          }));
+        }
+        if (parts[3] === 'play') {
+          if (!detected.android?.packageName) throw new HttpError(400, 'Kiln couldn’t find this app’s Android package name.');
+          const v = await secretValues(id, ['PLAY_JSON_KEY']);
+          return send(res, 200, await testGooglePlay({ json: v.PLAY_JSON_KEY, packageName: detected.android.packageName }));
         }
       }
       if (parts[2] === 'secrets' && parts[3]) {

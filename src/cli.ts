@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { execFile, execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_FILE, loadConfig, parseConfig } from './config.ts';
+import { detectProject } from './detect.ts';
+import { generateSetup, secretsFor } from './generate.ts';
 import { postCommitStatus } from './github.ts';
 import { Runner, isDone } from './runner.ts';
 import { createSecretStore } from './secrets.ts';
@@ -44,7 +46,11 @@ function has(args: string[], name: string): boolean {
 
 function services() {
   const store = new Store(join(HOME, 'kiln.db'));
-  const secrets = createSecretStore(join(HOME, 'secrets.json'));
+  // The default data folder keeps Kiln's original Keychain names; any other
+  // (KILN_HOME) gets its own, so two copies of Kiln never share secrets.
+  const namespace =
+    HOME === resolve(join(homedir(), '.kiln')) ? '' : createHash('sha256').update(HOME).digest('hex').slice(0, 10);
+  const secrets = createSecretStore(join(HOME, 'secrets.json'), namespace);
   const runner = new Runner({
     store,
     home: HOME,
@@ -141,25 +147,44 @@ async function start(args: string[]) {
   }
 }
 
-function init(args: string[]) {
+async function init(args: string[]) {
   const path = resolve(flag(args, 'project') ?? process.cwd());
   const target = join(path, CONFIG_FILE);
   if (existsSync(target)) fail(`${CONFIG_FILE} already exists in ${path}.`);
-  const flutter = has(args, 'flutter') || existsSync(join(path, 'pubspec.yaml'));
-  const kind = flutter ? 'flutter' : 'basic';
-  copyFileSync(join(TEMPLATES, kind, CONFIG_FILE), target);
-  console.log(`Wrote ${CONFIG_FILE} (${kind}).`);
-  if (flutter) {
-    const fastfile = join(path, 'fastlane', 'Fastfile');
-    if (existsSync(fastfile)) {
-      console.log('Kept your fastlane/Fastfile. Check the lane names in kiln.yml match it.');
-    } else {
-      mkdirSync(join(path, 'fastlane'), { recursive: true });
-      copyFileSync(join(TEMPLATES, 'flutter', 'Fastfile'), fastfile);
-      console.log('Wrote fastlane/Fastfile. Fill in the app ids at the top.');
-    }
+  const project = await detectProject(path);
+  if (!project.supported) {
+    copyFileSync(join(TEMPLATES, 'basic', CONFIG_FILE), target);
+    console.log(project.notSupportedReason);
+    console.log(`Wrote a basic ${CONFIG_FILE} to edit by hand.`);
+    return;
   }
-  console.log('Next: kiln add, then kiln secret set for each secret listed in kiln.yml.');
+  const setup = generateSetup(project, {
+    checks: true,
+    ios: Boolean(project.ios),
+    android: Boolean(project.android),
+    watch: flag(args, 'watch') ?? 'beta',
+    flavor: flag(args, 'flavor'),
+  });
+  const label = { flutter: 'Flutter', ios: 'iOS', android: 'Android' }[project.kind as 'flutter' | 'ios' | 'android'];
+  console.log(`Found a ${label} app: ${project.name}`);
+  if (project.ios?.bundleId) console.log(`  iOS bundle ID      ${project.ios.bundleId}`);
+  if (project.android?.packageName) console.log(`  Android package    ${project.android.packageName}`);
+  if (project.flavors.length) console.log(`  Flavours           ${project.flavors.join(', ')}`);
+  writeFileSync(target, setup.kilnYml);
+  console.log(`\nWrote ${CONFIG_FILE}.`);
+  if (setup.fastfile) {
+    mkdirSync(join(path, 'fastlane'), { recursive: true });
+    writeFileSync(join(path, 'fastlane', 'Fastfile'), setup.fastfile);
+    console.log('Wrote fastlane/Fastfile.');
+  } else if (setup.missingLanes.length) {
+    console.log(`Kept your fastlane/Fastfile. It needs these lanes: ${setup.missingLanes.join(', ')}`);
+  }
+  const config = parseConfig(setup.kilnYml);
+  const needs = secretsFor(config);
+  if (needs.length) {
+    console.log('\nNext, add the keys it needs (in Kiln under Secrets, or with kiln secret set NAME):');
+    for (const need of needs) console.log(`  ${need.name.padEnd(26)} ${need.label}`);
+  }
 }
 
 async function runHere(args: string[]) {
@@ -280,7 +305,9 @@ function service(args: string[]) {
 const HELP = `Kiln: build, test and ship apps from your own Mac.
 
   kiln                         Start Kiln and open it in your browser
-  kiln init [--flutter]        Add a kiln.yml (and a Fastfile for Flutter) to this project
+  kiln init                    Look at this project and write its kiln.yml and Fastfile
+        [--watch BRANCH]         the branch whose changes build betas (default beta)
+        [--flavor NAME]          which flavour to ship, for apps with flavours
   kiln add [path]              Add a project to Kiln
   kiln run PIPELINE            Run a pipeline now and print the log
         [--branch NAME]          a branch other than the current one
@@ -298,7 +325,7 @@ switch (command) {
     await start(rest);
     break;
   case 'init':
-    init(rest);
+    await init(rest);
     break;
   case 'add': {
     const { store } = services();

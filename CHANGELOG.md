@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- **Add project works it out for you.** Pick a folder: Kiln recognises Flutter, native iOS and native Android apps, finds the bundle ID, package name, Apple team, schemes and flavours, asks what to ship with ticks, previews the `kiln.yml` and Fastfile, then writes them. An existing Fastfile is kept.
+- **Keys by drag and drop.** The App Store Connect `.p8` (Key ID read from its name), the Google Play `.json` (checked, with the permission to grant) and the Android upload `.jks` (its keys and SHA-1 listed). Each key says what it is and where to get it.
+- **Test connection** checks the App Store Connect and Google Play keys before the first build.
+- `kiln init` uses the same detection.
+- Fix: long secrets, such as an Android key store, failed to save in the Keychain. They're now stored in pieces.
+- Fix: a Keychain error could repeat part of the secret. It no longer does.
+- Fix: two Kiln data folders (`KILN_HOME`) no longer share Keychain items.
+
 ## 0.1.1
 
 - A second Kiln starting while one is already running no longer marks the first one's build as stopped.
