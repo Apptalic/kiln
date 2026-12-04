@@ -121,8 +121,6 @@ async function start(args: string[]) {
   const port = Number(flag(args, 'port') ?? savedPort);
   const { store, secrets, runner } = services();
   const watcher = new Watcher({ store, runner });
-  runner.recover();
-  watcher.start();
   try {
     await startServer({ store, runner, watcher, secrets, token, port });
   } catch (error) {
@@ -131,6 +129,10 @@ async function start(args: string[]) {
     }
     throw error;
   }
+  // Only the Kiln that holds the port may touch the queue: a second copy
+  // starting up must not mark the first one's running build as stopped.
+  runner.recover();
+  watcher.start();
   const url = `http://127.0.0.1:${port}/?token=${token}`;
   console.log(`Kiln is running at ${url}`);
   console.log('Keep this open while you want builds to run. Ctrl+C stops it.');

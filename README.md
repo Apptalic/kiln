@@ -62,6 +62,21 @@ To keep Kiln running in the background from login, so watched branches always bu
 kiln service install
 ```
 
+If your git uses an SSH key with a passphrase, let macOS remember it so Kiln can fetch in the background:
+
+```bash
+ssh-add --apple-use-keychain ~/.ssh/id_ed25519
+```
+
+and add this to `~/.ssh/config`:
+
+```
+Host github.com
+  AddKeysToAgent yes
+  UseKeychain yes
+  IdentityFile ~/.ssh/id_ed25519
+```
+
 ## kiln.yml
 
 ```yaml

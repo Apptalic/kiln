@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- A second Kiln starting while one is already running no longer marks the first one's build as stopped.
+- Terminal colour codes are taken out of build logs.
+- Flutter template: `flutter` and `pod` run without Homebrew fastlane's Ruby settings, which made CocoaPods report itself broken.
+- Flutter template: iOS signing settings are passed to the export once.
+- README: how to let background builds use an SSH key that has a passphrase.
+
 ## 0.1.0
 
 First release.
