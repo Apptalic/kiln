@@ -18,3 +18,10 @@ export function createMasker(secrets: string[]): (line: string) => string {
   ].sort((a, b) => b.length - a.length);
   return (line) => parts.reduce((text, part) => text.split(part).join(MASK), line);
 }
+
+const ANSI = /\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
+
+/** Takes out terminal colour and cursor codes, which a web page can't show. */
+export function stripColours(line: string): string {
+  return line.replace(ANSI, '');
+}

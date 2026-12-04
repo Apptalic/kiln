@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { CONFIG_FILE, loadConfig, parseConfig } from './config.ts';
 import type { Pipeline } from './config.ts';
-import { createMasker } from './mask.ts';
+import { createMasker, stripColours } from './mask.ts';
 import type { Project, RunRecord, RunStatus, RunTrigger, Store } from './store.ts';
 
 const run = promisify(execFile);
@@ -368,7 +368,7 @@ export class Runner extends EventEmitter {
       });
       if (this.active) this.active.child = child;
       for (const stream of [child.stdout, child.stderr]) {
-        createInterface({ input: stream }).on('line', (line) => write(`${mask(line)}\n`));
+        createInterface({ input: stream }).on('line', (line) => write(`${mask(stripColours(line))}\n`));
       }
       let awake: ChildProcess | undefined;
       if (this.options.keepAwake !== false && process.platform === 'darwin' && child.pid) {

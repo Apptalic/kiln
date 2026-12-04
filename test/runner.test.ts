@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createMasker } from '../src/mask.ts';
+import { createMasker, stripColours } from '../src/mask.ts';
 import { Runner } from '../src/runner.ts';
 import { Store } from '../src/store.ts';
 import type { RunRecord } from '../src/store.ts';
@@ -58,6 +58,12 @@ test('masks secrets, including lines of multi-line ones', () => {
   assert.equal(mask('token=s3cr3t-value done'), 'token=•••• done');
   assert.equal(mask('line-two-of-key'), '••••');
   assert.equal(mask('ab stays, too short to hide'), 'ab stays, too short to hide');
+});
+
+test('terminal colour codes are taken out of log lines', () => {
+  assert.equal(stripColours('\u001b[31mfastlane finished with errors\u001b[0m'), 'fastlane finished with errors');
+  assert.equal(stripColours('[11:40:06]: \u001b[35mshelf 1.4.2\u001b[0m'), '[11:40:06]: shelf 1.4.2');
+  assert.equal(stripColours('plain [brackets] stay'), 'plain [brackets] stay');
 });
 
 test('runs each step in a clean clone, keeps artifacts, and hides secrets', async () => {
