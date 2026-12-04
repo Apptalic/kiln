@@ -65,7 +65,6 @@ platform :ios do
         export_method: 'app-store',
         export_team_id: IOS_TEAM_ID,
         xcargs: auth,
-        export_xcargs: auth,
         output_directory: File.join(ROOT, 'build', 'ios', 'ipa'),
         clean: true,
       )
