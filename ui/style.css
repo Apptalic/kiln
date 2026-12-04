@@ -978,3 +978,131 @@ pre.code {
   flex-direction: column;
   gap: 8px;
 }
+
+/* ---- Check my Mac ---------------------------------------------------- */
+
+.side-actions {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.side-actions .add-project {
+  margin-top: 0;
+}
+
+.side-link {
+  padding: 9px 10px;
+  border-radius: var(--radius);
+  text-decoration: none;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.side-link:hover,
+.side-link[aria-current='page'] {
+  background: var(--sunken);
+  color: var(--ink);
+}
+
+.doctor {
+  max-width: 860px;
+}
+
+.note.good {
+  border-left-color: var(--pass);
+}
+
+.checks {
+  margin-top: 16px;
+}
+
+.check {
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.check:last-child {
+  border-bottom: 0;
+}
+
+.check-mark {
+  font: 700 16px/1.4 var(--mono);
+  text-align: center;
+}
+
+.check.ok .check-mark {
+  color: var(--pass);
+}
+
+.check.warn .check-mark {
+  color: var(--wait);
+}
+
+.check.fail .check-mark {
+  color: var(--fail);
+}
+
+.check.skip {
+  opacity: 0.7;
+}
+
+.check.skip .check-mark {
+  color: var(--muted);
+}
+
+.check-title {
+  font-weight: 600;
+}
+
+.check-body .sub {
+  word-break: break-word;
+}
+
+.check-fix {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.check-fix p {
+  margin: 0;
+  font-size: 14px;
+}
+
+.check-fix a {
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--log-bg);
+  border-radius: var(--radius);
+  padding: 6px 6px 6px 12px;
+}
+
+.command code {
+  flex: 1;
+  color: var(--log-ink);
+  font: 13px var(--mono);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.command button {
+  min-height: 32px;
+  padding: 6px 10px;
+}
+
+.actions-row.tight {
+  margin-top: 10px;
+}

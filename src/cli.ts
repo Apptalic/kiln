@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_FILE, loadConfig, parseConfig } from './config.ts';
 import { detectProject } from './detect.ts';
+import { liveDoctorInput, runDoctor } from './doctor.ts';
 import { generateSetup, secretsFor } from './generate.ts';
 import { postCommitStatus } from './github.ts';
 import { Runner, isDone } from './runner.ts';
@@ -247,6 +248,24 @@ async function secret(args: string[]) {
   fail('Use: kiln secret set NAME | kiln secret rm NAME | kiln secret list');
 }
 
+async function doctor() {
+  const { store } = services();
+  console.log('Checking this Mac…\n');
+  const checks = await runDoctor(await liveDoctorInput(store, HOME));
+  const mark = { ok: '✓', warn: '!', fail: '✗', skip: '–' };
+  for (const check of checks) {
+    console.log(`${mark[check.status]} ${check.title.padEnd(34)} ${check.detail}`);
+    if (check.fix && check.status !== 'ok') {
+      console.log(`    ${check.fix.text}`);
+      if (check.fix.command) console.log(`    $ ${check.fix.command}`);
+      if (check.fix.link) console.log(`    ${check.fix.link}`);
+    }
+  }
+  const problems = checks.filter((c) => c.status === 'fail').length;
+  console.log(problems ? `\n${problems} to fix before builds can run.` : '\nThis Mac is ready to build.');
+  process.exitCode = problems ? 1 : 0;
+}
+
 function status() {
   const { store } = services();
   for (const project of store.projects()) {
@@ -315,6 +334,7 @@ const HELP = `Kiln: build, test and ship apps from your own Mac.
   kiln secret set NAME         Save a secret (typed hidden, or piped: < file)
   kiln secret list | rm NAME   See or remove this project's secrets
   kiln status                  Each project's latest run
+  kiln doctor                  Check this Mac has what builds need
   kiln service install         Start Kiln at login, in the background
   kiln service uninstall       Stop starting it at login
 `;
@@ -344,6 +364,9 @@ switch (command) {
     break;
   case 'status':
     status();
+    break;
+  case 'doctor':
+    await doctor();
     break;
   case 'service':
     service(rest);

@@ -92,6 +92,7 @@ function shortSha(sha) {
 
 function renderNav() {
   const route = location.hash;
+  document.querySelector('.side-link')?.setAttribute('aria-current', route === '#/doctor' ? 'page' : 'false');
   fill(nav, 
     ...state.projects.map((project) => {
       const href = `#/p/${project.id}`;
@@ -1062,6 +1063,113 @@ async function runView(id) {
   return view;
 }
 
+// ---- Check my Mac --------------------------------------------------------
+
+const CHECK_MARK = { ok: '✓', warn: '!', fail: '✗', skip: '–' };
+
+function doctorView() {
+  const view = h('section', { class: 'doctor' });
+  const summary = h('div', { class: 'note', role: 'status' }, 'Checking this Mac… This takes a few seconds.');
+  const list = h('div', { class: 'panel checks' });
+  const again = h('button', { onclick: () => load() }, 'Check again');
+
+  async function clear(button) {
+    button.disabled = true;
+    try {
+      const { freed } = await api('/doctor/clear', { method: 'POST' });
+      toast(`Cleared ${(freed / 1024 ** 3).toFixed(1)} GB of build copies. The next build makes a fresh one.`);
+      load();
+    } catch (e) {
+      toast(e.message);
+      button.disabled = false;
+    }
+  }
+
+  function row(check) {
+    const command = check.fix?.command;
+    return h(
+      'div',
+      { class: `check ${check.status}` },
+      h('span', { class: 'check-mark', 'aria-hidden': 'true' }, CHECK_MARK[check.status]),
+      h(
+        'div',
+        { class: 'check-body' },
+        h(
+          'div',
+          { class: 'check-title' },
+          check.title,
+          h('span', { class: 'sr-only' }, ` (${{ ok: 'ready', warn: 'needs a look', fail: 'needs fixing', skip: 'not needed' }[check.status]})`),
+        ),
+        h('div', { class: 'sub' }, check.detail),
+        check.fix && check.status !== 'ok' && check.status !== 'skip'
+          ? h(
+              'div',
+              { class: 'check-fix' },
+              h('p', {}, check.fix.text),
+              command
+                ? h(
+                    'div',
+                    { class: 'command' },
+                    h('code', {}, command),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        onclick: async () => {
+                          await navigator.clipboard.writeText(command);
+                          toast('Copied. Paste it into Terminal.');
+                        },
+                      },
+                      'Copy',
+                    ),
+                  )
+                : null,
+              check.fix.link ? h('a', { href: check.fix.link, target: '_blank', rel: 'noopener' }, 'How to install ↗') : null,
+            )
+          : null,
+        check.id === 'disk'
+          ? h('div', { class: 'actions-row tight' }, h('button', { onclick: (e) => clear(e.currentTarget) }, 'Clear Kiln’s build copies'))
+          : null,
+      ),
+    );
+  }
+
+  async function load() {
+    again.disabled = true;
+    fill(summary, 'Checking this Mac… This takes a few seconds.');
+    summary.className = 'note';
+    try {
+      const { checks } = await api('/doctor');
+      const failing = checks.filter((c) => c.status === 'fail').length;
+      const warning = checks.filter((c) => c.status === 'warn').length;
+      summary.className = `note ${failing ? 'bad' : warning ? 'warn' : 'good'}`;
+      fill(
+        summary,
+        failing
+          ? `${failing} ${failing === 1 ? 'thing needs' : 'things need'} fixing before every build can run.`
+          : warning
+            ? 'Ready to build, with something worth a look.'
+            : 'This Mac is ready to build.',
+      );
+      fill(list, checks.map(row));
+    } catch (e) {
+      summary.className = 'note bad';
+      fill(summary, e.message);
+    } finally {
+      again.disabled = false;
+    }
+  }
+
+  fill(
+    view,
+    h('div', { class: 'header' }, h('div', {}, h('h1', {}, 'Check my Mac'), h('p', { class: 'lede' }, 'What builds on this Mac need, and how to fix anything missing.')), again),
+    summary,
+    list,
+  );
+  load();
+  return view;
+}
+
 let current;
 async function route(quiet = false) {
   const hash = location.hash || '#/';
@@ -1074,6 +1182,7 @@ async function route(quiet = false) {
     const project = hash.match(/^#\/p\/(\d+)(?:\/(\w+))?$/);
     const run = hash.match(/^#\/run\/(\d+)$/);
     if (hash === '#/add') view = addProjectView();
+    else if (hash === '#/doctor') view = doctorView();
     else if (project) view = await projectView(Number(project[1]), project[2]);
     else if (run) {
       if (quiet) return;

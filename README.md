@@ -66,6 +66,8 @@ From the terminal, `kiln init` does step 2 the same way.
 | Native Android (Kotlin / Java) | Tests, Play internal testing |
 | React Native, Expo, web | Not yet ([#10](https://github.com/Apptalic/kiln/issues/10), [#14](https://github.com/Apptalic/kiln/issues/14)). Write `kiln.yml` by hand for now. |
 
+**Check my Mac** (in the sidebar, or `kiln doctor`) checks that Xcode, Flutter, fastlane, CocoaPods, Java and the Android SDK are ready for your projects, that there's enough disk space, and that git can fetch each project in the background, and gives the exact fix for anything that isn't.
+
 To keep Kiln running in the background from login, so watched branches always build:
 
 ```bash
@@ -136,6 +138,7 @@ pipelines:
 | `kiln secret set NAME` | Save a secret. Typed hidden, or piped: `kiln secret set ASC_KEY_P8 < AuthKey.p8` |
 | `kiln secret list` / `kiln secret rm NAME` | See or remove secrets |
 | `kiln status` | Each project's latest run |
+| `kiln doctor` | Check this Mac has what builds need, with fixes |
 | `kiln service install` / `uninstall` | Start Kiln at login, or stop doing so |
 
 ## Security

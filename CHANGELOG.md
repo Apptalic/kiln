@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- **Check my Mac** (sidebar) and `kiln doctor`. They check Node, git, Xcode (including an unaccepted licence), Flutter, fastlane, CocoaPods, Java and the Android SDK, only for what your projects need. They also check free disk space and whether git can fetch each project without a prompt (the SSH passphrase problem). Each problem comes with the fix, usually one command to copy.
+- **Clear Kiln's build copies** from Check my Mac, to free space. Refused while a build runs.
+- The sidebar shows a project's running build, not one queued behind it.
+
 ## 0.2.0
 
 - **Add project works it out for you.** Pick a folder: Kiln recognises Flutter, native iOS and native Android apps, finds the bundle ID, package name, Apple team, schemes and flavours, asks what to ship with ticks, previews the `kiln.yml` and Fastfile, then writes them. An existing Fastfile is kept.

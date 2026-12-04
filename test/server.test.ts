@@ -17,6 +17,7 @@ const TOKEN = 'a'.repeat(48);
 let server: Server;
 let port: number;
 let projectId: number;
+let sharedStore: Store;
 
 function call(
   path: string,
@@ -58,6 +59,7 @@ before(async () => {
   const runner = new Runner({ store, home, secrets, keepAwake: false, notify: false });
   const watcher = new Watcher({ store, runner, lsRemote: async () => undefined });
   projectId = store.addProject(repo, 'Demo').id;
+  sharedStore = store;
   server = await startServer({ store, runner, watcher, secrets, token: TOKEN, port: 0 });
   port = (server.address() as AddressInfo).port;
 });
@@ -123,4 +125,23 @@ test('the page is served with a strict content policy', async () => {
   const res = await call('/');
   assert.equal(res.status, 200);
   assert.match(String(res.headers['content-security-policy']), /default-src 'self'/);
+});
+
+test('the sidebar shows a running build ahead of one queued after it (#9)', async () => {
+  const running = sharedStore.createRun({ projectId, pipeline: 'build', trigger: 'manual' });
+  sharedStore.updateRun(running.id, { status: 'running', startedAt: new Date().toISOString() });
+  sharedStore.createRun({ projectId, pipeline: 'build', trigger: 'watch' });
+  const state = JSON.parse((await call('/api/state')).body);
+  const project = state.projects.find((p: { id: number }) => p.id === projectId);
+  assert.equal(project.lastRun.id, running.id);
+  assert.equal(project.lastRun.status, 'running');
+});
+
+test('Check my Mac lists its checks, and clearing build copies reports what it freed', async () => {
+  const checks = JSON.parse((await call('/api/doctor')).body).checks;
+  assert.ok(checks.some((c: { id: string }) => c.id === 'disk'));
+  assert.ok(checks.every((c: { status: string }) => ['ok', 'warn', 'fail', 'skip'].includes(c.status)));
+  const cleared = await call('/api/doctor/clear', { method: 'POST', kiln: true });
+  assert.equal(cleared.status, 200);
+  assert.equal(typeof JSON.parse(cleared.body).freed, 'number');
 });

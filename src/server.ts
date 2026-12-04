@@ -1,5 +1,5 @@
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { CONFIG_FILE, loadConfig } from './config.ts';
 import { keystoreAliases, testAppStoreConnect, testGooglePlay } from './connect.ts';
 import { detectProject } from './detect.ts';
+import { folderBytes, liveDoctorInput, runDoctor } from './doctor.ts';
 import { describeSecret, generateSetup } from './generate.ts';
 import type { SetupChoices } from './generate.ts';
 import type { LogEvent, Runner } from './runner.ts';
@@ -203,10 +204,11 @@ export function startServer(options: ServerOptions): Promise<Server> {
 
     if (parts[0] === 'state' && method === 'GET') {
       return send(res, 200, {
-        projects: store.projects().map((p) => ({
-          ...p,
-          lastRun: store.runs({ projectId: p.id, limit: 1 })[0],
-        })),
+        projects: store.projects().map((p) => {
+          // A running build matters more than one waiting behind it.
+          const recent = store.runs({ projectId: p.id, limit: 20 });
+          return { ...p, lastRun: recent.find((r) => r.status === 'running') ?? recent[0] };
+        }),
         activeRunId: runner.activeRunId,
         secretsKind: secrets.kind,
       });
@@ -214,6 +216,21 @@ export function startServer(options: ServerOptions): Promise<Server> {
     if (parts[0] === 'events' && method === 'GET') return streamEvents(req, res);
 
 
+
+    if (parts[0] === 'doctor') {
+      const workspaces = dirname(runner.workspaceDir(0));
+      if (parts.length === 1 && method === 'GET') {
+        return send(res, 200, { checks: await runDoctor(await liveDoctorInput(store, dirname(workspaces))) });
+      }
+      if (parts[1] === 'clear' && method === 'POST') {
+        if (runner.activeRunId !== undefined) {
+          throw new HttpError(409, 'A build is running. Clear the build copies when it has finished.');
+        }
+        const freed = await folderBytes(workspaces);
+        await rm(workspaces, { recursive: true, force: true });
+        return send(res, 200, { freed });
+      }
+    }
     if (parts[0] === 'browse' && method === 'GET') {
       const path = inHome(url.searchParams.get('path'));
       if (!existsSync(path) || !statSync(path).isDirectory()) throw new HttpError(404, `There's no folder at "${path}".`);
