@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - **Kiln tells you when a new version is out.** The sidebar shows the new version and the command to update, matched to how you installed Kiln (Homebrew or npm), with Copy and Not now. `kiln version` says the same in Terminal. Kiln asks npm every few hours; `KILN_NO_UPDATE_CHECK=1` turns it off.
 - `kiln service restart` restarts the background Kiln after an update.
