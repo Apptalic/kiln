@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- **Pick branches from a list.** Run and Add project offer a drop-down of the project's branches, from this Mac and from its remote (GitHub, GitLab, Bitbucket), read with the git access Kiln already builds with. Branches only on this Mac are shown but can't be picked, since Kiln builds what's pushed. Each pipeline starts on the branch it watches. Add project also has **Another branch…** for a branch that doesn't exist yet.
+- The project page shows at once, and the branch drop-downs fill in when the remote answers, so a slow or offline connection doesn't leave it blank.
+
 ## 0.3.0
 
 - **Check my Mac** (sidebar) and `kiln doctor`. They check Node, git, Xcode (including an unaccepted licence), Flutter, fastlane, CocoaPods, Java and the Android SDK, only for what your projects need. They also check free disk space and whether git can fetch each project without a prompt (the SSH passphrase problem). Each problem comes with the fix, usually one command to copy.

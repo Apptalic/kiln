@@ -152,13 +152,39 @@ function welcome() {
   );
 }
 
-function pipelineCard(project, pipeline) {
+/**
+ * A drop-down of the project's branches, each saying where it is. Branches
+ * only on this Mac can't be built from the remote, so they're shown but
+ * can't be picked unless [allowUnpushed].
+ */
+function branchSelect(list, { preferred, label, allowUnpushed = false } = {}) {
+  const usable = (b) => allowUnpushed || b.remote || !list.hasRemote;
+  const pick =
+    list.branches.find((b) => b.name === preferred && usable(b)) ??
+    list.branches.find((b) => b.current && usable(b)) ??
+    list.branches.find(usable);
+  return h(
+    'select',
+    { 'aria-label': label },
+    list.branches.map((b) => {
+      const where = !list.hasRemote
+        ? ''
+        : b.remote && !b.local
+          ? ` · only on ${list.remoteName}`
+          : !b.remote
+            ? ' · only on this Mac, push it first'
+            : '';
+      return h('option', { value: b.name, selected: b === pick, disabled: !usable(b) }, `${b.name}${where}`);
+    }),
+  );
+}
+
+function pipelineCard(project, pipeline, branches) {
   const missing = pipeline.secrets.filter((name) => !project.secrets.find((s) => s.name === name)?.set);
-  const branch = h('input', {
-    placeholder: pipeline.watch ?? 'current branch',
-    'aria-label': `Branch to build for ${pipeline.title}`,
-    spellcheck: 'false',
-  });
+  const label = `Branch to build for ${pipeline.title}`;
+  const branch = branches?.branches.length
+    ? branchSelect(branches, { preferred: pipeline.watch, label })
+    : h('input', { placeholder: pipeline.watch ?? 'current branch', 'aria-label': label, spellcheck: 'false' });
   const button = h('button', { class: 'primary', type: 'submit' }, 'Run');
   return h(
     'article',
@@ -421,7 +447,35 @@ function addProjectView() {
       found.android ? `Builds ${found.android.packageName ?? 'the app'} and sends it to Play.` : 'No Android app found in this project.',
       Boolean(found.android),
     );
-    const watch = h('input', { value: 'beta', 'aria-label': 'Branch that builds betas', spellcheck: 'false' });
+    const watchText = h('input', { value: 'beta', 'aria-label': 'Branch that builds betas', spellcheck: 'false' });
+    const watchSlot = h('div', { class: 'watch-slot' }, watchText);
+    let watchSelect;
+    const watch = {
+      get value() {
+        return watchSelect && watchSelect.value !== '__other' ? watchSelect.value : watchText.value;
+      },
+    };
+    api(`/branches?path=${encodeURIComponent(found.path)}`)
+      .then((list) => {
+        if (!list.branches.length) return;
+        watchSelect = branchSelect(list, {
+          preferred: list.branches.some((b) => b.name === 'beta') ? 'beta' : undefined,
+          label: 'Branch that builds betas',
+        });
+        watchSelect.append(h('option', { value: '__other' }, 'Another branch…'));
+        const sync = () => {
+          watchText.hidden = watchSelect.value !== '__other';
+          if (!watchText.hidden) watchText.value = '';
+          showPreview();
+        };
+        watchSelect.addEventListener('change', sync);
+        watchText.addEventListener('change', showPreview);
+        fill(watchSlot, watchSelect, watchText);
+        watchText.hidden = true;
+        watchText.placeholder = 'Branch name';
+        showPreview();
+      })
+      .catch(() => undefined);
     const flavor = found.flavors.length
       ? h(
           'select',
@@ -455,7 +509,7 @@ function addProjectView() {
         error.textContent = e.message;
       }
     };
-    for (const input of [checks.input, ios.input, android.input, watch, flavor].filter(Boolean)) {
+    for (const input of [checks.input, ios.input, android.input, watchText, flavor].filter(Boolean)) {
       input.addEventListener('change', showPreview);
     }
     const go = h(
@@ -485,7 +539,7 @@ function addProjectView() {
       h(
         'div',
         { class: 'settings-grid' },
-        h('label', {}, h('span', { class: 'sub' }, 'Build betas whenever this branch changes'), watch),
+        h('label', {}, h('span', { class: 'sub' }, 'Build betas whenever this branch changes'), watchSlot),
         flavor ? h('label', {}, h('span', { class: 'sub' }, 'Flavour to ship'), flavor) : null,
       ),
       h('h2', {}, 'What Kiln will write'),
@@ -884,8 +938,23 @@ function settingsView(project) {
   );
 }
 
+const branchCache = new Map();
+
 async function projectView(id, tab) {
+  // Branches can take a moment to come back from the remote, or longer when
+  // offline, so the page doesn't wait: it shows at once and redraws with the
+  // drop-downs when they arrive.
   const project = await api(`/projects/${id}`);
+  const branches = branchCache.get(id);
+  if (!branches) {
+    api(`/projects/${id}/branches`)
+      .then((list) => {
+        branchCache.set(id, list);
+        setTimeout(() => branchCache.delete(id), 30_000);
+        if (location.hash.startsWith(`#/p/${id}`)) route(true);
+      })
+      .catch(() => undefined);
+  }
   const base = `#/p/${id}`;
   const watch = project.watch;
   const watchNote =
@@ -907,7 +976,38 @@ async function projectView(id, tab) {
       {},
       project.error ? h('div', { class: 'note bad' }, project.error) : null,
       project.pipelines.length
-        ? [h('h2', {}, 'Pipelines'), h('div', { class: 'pipelines' }, project.pipelines.map((p) => pipelineCard(project, p)))]
+        ? [
+            h(
+              'div',
+              { class: 'section-head' },
+              h('h2', {}, 'Pipelines'),
+              branches
+                ? h(
+                    'div',
+                    { class: 'branch-source' },
+                    branches.hasRemote
+                      ? `Branches from ${branches.remoteName} and this Mac · checked ${ago(branches.checkedAt)}`
+                      : 'Branches on this Mac',
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'link-button',
+                        onclick: async (event) => {
+                          event.currentTarget.disabled = true;
+                          const fresh = await api(`/projects/${project.id}/branches?refresh=1`).catch(() => undefined);
+                          if (fresh) branchCache.set(project.id, fresh);
+                          route(true);
+                        },
+                      },
+                      'Refresh',
+                    ),
+                  )
+                : null,
+            ),
+            branches?.remoteError ? h('div', { class: 'note warn' }, branches.remoteError) : null,
+            h('div', { class: 'pipelines' }, project.pipelines.map((p) => pipelineCard(project, p, branches))),
+          ]
         : null,
       h('h2', {}, 'Runs'),
       runsTable(project.runs),

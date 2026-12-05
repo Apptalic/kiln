@@ -1106,3 +1106,47 @@ pre.code {
 .actions-row.tight {
   margin-top: 10px;
 }
+
+/* ---- Branches ---------------------------------------------------------- */
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.branch-source {
+  color: var(--muted);
+  font-size: 13px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.link-button {
+  border: 0;
+  background: none;
+  padding: 0;
+  min-height: 0;
+  color: var(--accent);
+  font: 600 13px var(--sans);
+}
+
+.run-form select {
+  flex: 1;
+  min-width: 0;
+  font: 13px var(--mono);
+}
+
+.watch-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.watch-slot select,
+.watch-slot input {
+  font-family: var(--mono);
+}

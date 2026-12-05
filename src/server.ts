@@ -8,6 +8,8 @@ import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_FILE, loadConfig } from './config.ts';
 import { keystoreAliases, testAppStoreConnect, testGooglePlay } from './connect.ts';
+import { listBranches } from './branches.ts';
+import type { BranchList } from './branches.ts';
 import { detectProject } from './detect.ts';
 import { folderBytes, liveDoctorInput, runDoctor } from './doctor.ts';
 import { describeSecret, generateSetup } from './generate.ts';
@@ -117,6 +119,19 @@ export function startServer(options: ServerOptions): Promise<Server> {
       values[name] = value;
     }
     return values;
+  }
+
+
+  const branchCache = new Map<string, { at: number; list: BranchList }>();
+  async function branchesFor(path: string, refresh: boolean): Promise<BranchList & { checkedAt: string }> {
+    const cached = branchCache.get(path);
+    if (!refresh && cached && Date.now() - cached.at < 30_000) {
+      return { ...cached.list, checkedAt: new Date(cached.at).toISOString() };
+    }
+    const list = await listBranches(path);
+    const at = Date.now();
+    branchCache.set(path, { at, list });
+    return { ...list, checkedAt: new Date(at).toISOString() };
   }
 
   async function projectDetail(id: number) {
@@ -247,6 +262,12 @@ export function startServer(options: ServerOptions): Promise<Server> {
         entries,
       });
     }
+
+    if (parts[0] === 'branches' && method === 'GET') {
+      const path = inHome(url.searchParams.get('path'));
+      if (!existsSync(join(path, '.git'))) throw new HttpError(400, 'That folder is not a git repository.');
+      return send(res, 200, await branchesFor(path, url.searchParams.has('refresh')));
+    }
     if (parts[0] === 'detect' && method === 'POST') {
       const path = inHome((await readJson(req)).path);
       if (!existsSync(join(path, '.git'))) throw new HttpError(400, 'That folder is not a git repository.');
@@ -326,6 +347,11 @@ export function startServer(options: ServerOptions): Promise<Server> {
         } catch (error) {
           throw new HttpError(400, (error as Error).message);
         }
+      }
+      if (parts[2] === 'branches' && method === 'GET') {
+        const project = store.project(id);
+        if (!project) throw new HttpError(404, 'No such project.');
+        return send(res, 200, await branchesFor(project.path, url.searchParams.has('refresh')));
       }
       if (parts[2] === 'test' && method === 'POST') {
         const project = store.project(id);

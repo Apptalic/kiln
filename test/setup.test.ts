@@ -137,3 +137,11 @@ test('a key store lists its aliases and fingerprints', { skip: spawnSync('keytoo
   assert.equal(wrong.status, 400);
   assert.match(wrong.json.error, /password/);
 });
+
+test('branches can be listed for a folder being added', async () => {
+  const res = await call(`/api/branches?path=${encodeURIComponent(app)}`);
+  assert.equal(res.status, 200);
+  assert.equal(res.json.hasRemote, false);
+  assert.equal(typeof res.json.checkedAt, 'string');
+  assert.equal((await call(`/api/branches?path=${encodeURIComponent('/etc')}`)).status, 400);
+});
