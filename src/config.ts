@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { blockedByMacOS } from './privacy.ts';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 
@@ -28,7 +29,21 @@ export interface KilnConfig {
 
 export const CONFIG_FILE = 'kiln.yml';
 
-export class ConfigError extends Error {}
+export class ConfigError extends Error {
+  /** True when macOS, not a missing file, stopped Kiln reading kiln.yml. */
+  readonly blocked: boolean;
+  constructor(message: string, blocked = false) {
+    super(message);
+    this.blocked = blocked;
+  }
+}
+
+export function configReadError(error: unknown, projectPath: string, platform: NodeJS.Platform = process.platform): ConfigError {
+  if (blockedByMacOS(error, platform)) {
+    return new ConfigError(`macOS is stopping Kiln from opening ${projectPath}.`, true);
+  }
+  return new ConfigError(`No ${CONFIG_FILE} in ${projectPath}. Run "kiln init" there to make one.`);
+}
 
 const ID = /^[a-z0-9][a-z0-9_-]*$/i;
 const SECRET = /^[A-Z][A-Z0-9_]*$/;
@@ -113,8 +128,8 @@ export async function loadConfig(projectPath: string): Promise<KilnConfig> {
   let text: string;
   try {
     text = await readFile(join(projectPath, CONFIG_FILE), 'utf8');
-  } catch {
-    throw new ConfigError(`No ${CONFIG_FILE} in ${projectPath}. Run "kiln init" there to make one.`);
+  } catch (error) {
+    throw configReadError(error, projectPath);
   }
   return parseConfig(text);
 }

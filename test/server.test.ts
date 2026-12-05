@@ -159,3 +159,10 @@ test('tells the page when a newer Kiln is out', async () => {
   });
   assert.equal((await call('/api/version', { cookie: false })).status, 401);
 });
+
+test('restarting needs the background service', async () => {
+  const res = await call('/api/restart', { method: 'POST', kiln: true });
+  assert.equal(res.status, 400);
+  assert.match(JSON.parse(res.body).error, /background/);
+  assert.equal(JSON.parse((await call('/api/state')).body).restartable, false);
+});

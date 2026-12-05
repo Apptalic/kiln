@@ -170,6 +170,8 @@ pipelines:
 - **Secrets** live in the macOS Keychain. Elsewhere they go in a file only your user can read. Kiln never shows a saved secret again.
 - **Your own commands:** pipelines run shell commands as you. Only add repositories you trust, just as you would with any CI runner.
 
+**If macOS blocks a project folder:** projects in Documents, Desktop or Downloads need your permission before the background Kiln can open them, and again after Homebrew updates node. Kiln shows a card with buttons to open Full Disk Access and to show node in Finder; drag it into the list, switch it on, then press Restart Kiln.
+
 Kiln's data lives in `~/.kiln`. Set `KILN_HOME` to use a different folder.
 
 ## Develop

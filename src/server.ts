@@ -1,12 +1,14 @@
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONFIG_FILE, loadConfig } from './config.ts';
+import { CONFIG_FILE, ConfigError, loadConfig } from './config.ts';
+import { blockedExplanation, nodeProgram, PRIVACY_SETTINGS_URL } from './privacy.ts';
 import { keystoreAliases, testAppStoreConnect, testGooglePlay } from './connect.ts';
 import { listBranches } from './branches.ts';
 import { cloneRepo, listGithubRepos } from './github-repos.ts';
@@ -89,6 +91,10 @@ function sameToken(a: string | undefined, b: string): boolean {
   return diff === 0;
 }
 
+function underLaunchd(): boolean {
+  return process.platform === 'darwin' && process.env.XPC_SERVICE_NAME === 'dev.kiln-ci';
+}
+
 export function startServer(options: ServerOptions): Promise<Server> {
   const { store, runner, watcher, secrets, token, port } = options;
   let allowedHosts = new Set<string>();
@@ -145,6 +151,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
     if (!project) throw new HttpError(404, 'No such project.');
     let pipelines: unknown[] = [];
     let error: string | undefined;
+    let blocked: { explanation: string; nodePath: string } | undefined;
     let required: string[] = [];
     try {
       const config = await loadConfig(project.path);
@@ -159,6 +166,10 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       required = [...new Set(config.pipelines.flatMap((p) => p.secrets))].sort();
     } catch (e) {
       error = (e as Error).message;
+      if (e instanceof ConfigError && e.blocked) {
+        const nodePath = nodeProgram();
+        blocked = { explanation: blockedExplanation(nodePath), nodePath };
+      }
     }
     const app = await detectProject(project.path).catch(() => undefined);
     const saved = store.secretNames(id);
@@ -172,6 +183,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       exists: existsSync(project.path),
       pipelines,
       error,
+      blocked,
       watch: watcher.status(id),
       secrets: names.map((name) => ({
         ...describeSecret(name),
@@ -232,9 +244,27 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         }),
         activeRunId: runner.activeRunId,
         secretsKind: secrets.kind,
+        restartable: underLaunchd(),
       });
     }
     if (parts[0] === 'events' && method === 'GET') return streamEvents(req, res);
+    if (parts[0] === 'restart' && method === 'POST') {
+      if (!underLaunchd()) {
+        throw new HttpError(400, 'Kiln isn’t running in the background, so it can’t restart itself. Stop it and run kiln again.');
+      }
+      if (runner.activeRunId !== undefined) throw new HttpError(409, 'A build is running. Restart when it has finished.');
+      send(res, 202, { restarting: true });
+      // macOS starts the background Kiln again straight away (KeepAlive).
+      setTimeout(() => process.exit(0), 300);
+      return;
+    }
+    if (parts[0] === 'privacy' && method === 'POST') {
+      if (process.platform !== 'darwin') throw new HttpError(400, 'This is only needed on macOS.');
+      const body = await readJson(req);
+      const args = body.action === 'reveal' ? ['-R', nodeProgram()] : [PRIVACY_SETTINGS_URL];
+      execFile('open', args, () => undefined);
+      return send(res, 200, { ok: true });
+    }
     if (parts[0] === 'version' && method === 'GET') {
       const status = await options.updates?.status();
       return send(res, 200, status ?? { updateAvailable: false });

@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { detectProject } from './detect.ts';
 import type { Store } from './store.ts';
 import type { AppKind } from './detect.ts';
+import { blockedExplanation, canRead, nodeProgram } from './privacy.ts';
+import type { FolderAccess } from './privacy.ts';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'skip';
 
@@ -13,6 +15,8 @@ export interface CheckFix {
   text: string;
   /** A command to paste into Terminal. */
   command?: string;
+  /** Offer to open Full Disk Access and show node in Finder. */
+  privacy?: boolean;
   link?: string;
 }
 
@@ -48,6 +52,10 @@ export interface DoctorInput {
   run: (command: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<CommandResult>;
   /** Where the Android SDK is, if found. */
   androidSdk?: string;
+  /** Whether Kiln may open a folder; macOS can block it. */
+  canRead?: (path: string) => Promise<FolderAccess>;
+  /** The node program macOS needs to allow. */
+  nodePath?: string;
 }
 
 const GB = 1024 ** 3;
@@ -261,8 +269,28 @@ export async function runDoctor(input: DoctorInput): Promise<Check[]> {
         : undefined,
   });
 
-  // Each project's git, fetched the way background builds fetch it
+  // Each project's folder, then its git, fetched the way background builds fetch it
   for (const project of input.projects) {
+    const access = input.canRead ? await input.canRead(project.path) : 'ok';
+    if (input.canRead && access === 'blocked') {
+      checks.push({
+        id: `folder-access-${project.id}`,
+        title: `${project.name}: open its folder`,
+        status: 'fail',
+        detail: 'macOS is stopping Kiln from opening this project’s folder, so it can’t read kiln.yml or build.',
+        fix: { text: blockedExplanation(input.nodePath ?? 'node'), command: 'kiln service restart', privacy: true },
+      });
+      checks.push({
+        id: `git-access-${project.id}`,
+        title: `${project.name}: fetch in the background`,
+        status: 'skip',
+        detail: 'Checked once Kiln can open the folder.',
+      });
+      continue;
+    }
+    if (input.canRead && access === 'ok') {
+      checks.push({ id: `folder-access-${project.id}`, title: `${project.name}: open its folder`, status: 'ok', detail: 'Kiln can read this project.' });
+    }
     const id = `git-access-${project.id}`;
     const title = `${project.name}: fetch in the background`;
     let result: CommandResult;
@@ -366,6 +394,8 @@ export async function liveDoctorInput(store: Store, kilnHome: string): Promise<D
     },
     kilnUsageBytes: () => folderBytes(kilnHome),
     run: runCommand,
+    canRead,
+    nodePath: nodeProgram(),
     androidSdk: androidSdk()?.replace(new RegExp(`^${homedir().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=/)`), '~'),
   };
 }

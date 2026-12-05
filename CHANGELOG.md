@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- **A floating bar** of icons at the bottom of every page: what Kiln is doing (idle, or building, which opens the log), **Run** (on a project, a menu of its pipelines), **Add project** and **Check my Mac**. Hover or tab to any icon for a tooltip saying what it does.
+- **Icons** on the bar, the project tabs, Run buttons and Copy.
+- **When macOS blocks a project folder**, Kiln says so instead of claiming kiln.yml is missing. macOS keeps Documents, Desktop and Downloads from background programs until you allow them, and Homebrew's node counts as a new program after each update. One card explains it, with **Open Full Disk Access**, **Show node in Finder** (drag it into the list) and **Restart Kiln**. Check my Mac checks each project's folder too.
+- **Restart Kiln** from the page when it runs in the background.
+
 ## 0.6.0
 
 - **Kiln tells you when a new version is out.** The sidebar shows the new version and the command to update, matched to how you installed Kiln (Homebrew or npm), with Copy and Not now. `kiln version` says the same in Terminal. Kiln asks npm every few hours; `KILN_NO_UPDATE_CHECK=1` turns it off.

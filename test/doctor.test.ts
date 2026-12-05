@@ -114,3 +114,19 @@ test('iOS tools are not asked for off macOS', async () => {
   assert.equal(find(checks, 'xcode').status, 'skip');
   assert.match(find(checks, 'xcode').detail, /Mac/);
 });
+
+test('a project folder macOS blocks fails with the way to allow it', async () => {
+  const checks = await runDoctor(input(healthy, { canRead: async () => 'blocked', nodePath: '/opt/homebrew/opt/node/bin/node' }));
+  const check = find(checks, 'folder-access-1');
+  assert.equal(check.status, 'fail');
+  assert.match(check.detail, /macOS/);
+  assert.equal(check.fix?.privacy, true);
+  assert.equal(check.fix?.command, 'kiln service restart');
+  assert.match(check.fix?.text ?? '', /\/opt\/homebrew\/opt\/node\/bin\/node/);
+  assert.equal(find(checks, 'git-access-1').status, 'skip', 'git can’t run in a folder it can’t open');
+});
+
+test('a readable project folder passes quietly', async () => {
+  const checks = await runDoctor(input(healthy, { canRead: async () => 'ok' }));
+  assert.equal(find(checks, 'folder-access-1').status, 'ok');
+});

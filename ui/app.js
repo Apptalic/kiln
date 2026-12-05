@@ -11,6 +11,36 @@ const STATUS = {
   failed: ['✗', 'Failed'],
   cancelled: ['■', 'Cancelled'],
 };
+// Line icons on a 24px grid, drawn with the current text colour.
+const ICONS = {
+  play: '<path d="M7 4.5v15l12-7.5z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  mac: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/><path d="m8.5 10 2.5 2.5 4.5-5"/>',
+  key: '<circle cx="7.5" cy="15.5" r="3.5"/><path d="m10 13 9-9M16 7l2.5 2.5M14 9l2 2"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M21.5 12h-3M5.5 12h-3M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1M18.7 18.7l-2.1-2.1M7.4 7.4 5.3 5.3"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
+  shield: '<path d="M12 3 4.5 6v5.5c0 4.5 3.2 8.2 7.5 9.5 4.3-1.3 7.5-5 7.5-9.5V6z"/><path d="M9.5 12.5 11 14l3.5-3.5"/>',
+  folder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/>',
+  restart: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4.5V11h-6.5"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="1.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
+  hammer: '<path d="m14 6 4 4M3.5 20.5l9-9M11 5l3-3 8 8-3 3z"/>',
+  idle: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  chevronUp: '<path d="m6 15 6-6 6 6"/>',
+};
+
+function icon(name, size = 18) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'icon');
+  // The markup is the fixed set above, never server data.
+  svg.innerHTML = ICONS[name];
+  return svg;
+}
+
 const TRIGGER = { manual: 'by hand', watch: 'branch moved', cli: 'from terminal' };
 
 let state = { projects: [] };
@@ -92,7 +122,6 @@ function shortSha(sha) {
 
 function renderNav() {
   const route = location.hash;
-  document.querySelector('.side-link')?.setAttribute('aria-current', route === '#/doctor' ? 'page' : 'false');
   fill(nav, 
     ...state.projects.map((project) => {
       const href = `#/p/${project.id}`;
@@ -119,6 +148,7 @@ function renderNav() {
 async function loadState() {
   state = await api('/state');
   renderNav();
+  renderDock();
 }
 
 function scheduleRefresh() {
@@ -127,6 +157,179 @@ function scheduleRefresh() {
     loadState().catch(() => undefined);
     if (location.hash.startsWith('#/p/')) route(true);
   }, 300);
+}
+
+let currentProject;
+
+async function restartKiln(button) {
+  button.disabled = true;
+  try {
+    await api('/restart', { method: 'POST' });
+  } catch (e) {
+    toast(e.message);
+    button.disabled = false;
+    return;
+  }
+  toast('Restarting Kiln…');
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      await api('/state');
+      location.reload();
+      return;
+    } catch {
+      // Still starting.
+    }
+  }
+  toast('Kiln is taking a while to come back. Run "kiln service restart" in Terminal.');
+  button.disabled = false;
+}
+
+function commandRow(command) {
+  return h(
+    'div',
+    { class: 'command' },
+    h('code', {}, command),
+    h(
+      'button',
+      {
+        type: 'button',
+        onclick: async () => {
+          await navigator.clipboard.writeText(command);
+          toast('Copied. Paste it into Terminal.');
+        },
+      },
+      icon('copy', 16),
+      'Copy',
+    ),
+  );
+}
+
+/** What to do when macOS won't let Kiln open a project's folder. */
+function privacyActions() {
+  return h(
+    'div',
+    { class: 'actions-row' },
+    h('button', { type: 'button', class: 'primary', onclick: () => api('/privacy', { method: 'POST', body: { action: 'settings' } }).catch((e) => toast(e.message)) }, icon('shield', 16), 'Open Full Disk Access'),
+    h('button', { type: 'button', onclick: () => api('/privacy', { method: 'POST', body: { action: 'reveal' } }).catch((e) => toast(e.message)) }, icon('folder', 16), 'Show node in Finder'),
+    state.restartable
+      ? h('button', { type: 'button', onclick: (e) => restartKiln(e.currentTarget) }, icon('restart', 16), 'Restart Kiln')
+      : null,
+  );
+}
+
+function privacyCard(explanation) {
+  return h(
+    'div',
+    { class: 'note bad privacy', role: 'alert' },
+    h('p', { class: 'note-title' }, icon('shield'), 'macOS is blocking this folder'),
+    h('p', {}, explanation),
+    h('p', { class: 'sub' }, '1. Open Full Disk Access. 2. Show node in Finder and drag it into the list, then switch it on. 3. Restart Kiln.'),
+    privacyActions(),
+    state.restartable ? null : [h('p', { class: 'sub' }, 'Then restart Kiln:'), commandRow('kiln service restart')],
+  );
+}
+
+// ---- The floating bar -----------------------------------------------------
+
+const dock = h('nav', { class: 'dock', 'aria-label': 'Kiln' });
+document.body.append(dock);
+let dockMenu;
+let dockTimer;
+
+function clock(iso) {
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  const m = Math.floor(seconds / 60);
+  return `${m}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function closeDockMenu() {
+  dockMenu?.remove();
+  dockMenu = undefined;
+  dock.querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false');
+}
+
+function runMenu(button) {
+  if (dockMenu) return closeDockMenu();
+  const project = currentProject;
+  button.setAttribute('aria-expanded', 'true');
+  dockMenu = h(
+    'div',
+    { class: 'dock-menu', role: 'menu' },
+    h('p', { class: 'dock-menu-title' }, `Run ${project.name}`),
+    project.pipelines.map((pipeline) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          role: 'menuitem',
+          onclick: async () => {
+            closeDockMenu();
+            try {
+              const run = await api(`/projects/${project.id}/runs`, { method: 'POST', body: { pipeline: pipeline.id, branch: pipeline.watch } });
+              location.hash = `#/run/${run.id}`;
+            } catch (e) {
+              toast(e.message);
+            }
+          },
+        },
+        icon('play', 16),
+        h('span', {}, pipeline.title),
+        h('span', { class: 'sub' }, pipeline.watch ?? 'current branch'),
+      ),
+    ),
+  );
+  dock.append(dockMenu);
+  dockMenu.querySelector('button')?.focus();
+}
+
+document.addEventListener('click', (event) => {
+  if (dockMenu && !dock.contains(event.target)) closeDockMenu();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && dockMenu) {
+    const opener = dock.querySelector('[aria-expanded="true"]');
+    closeDockMenu();
+    opener?.focus();
+  }
+});
+
+function renderDock() {
+  closeDockMenu();
+  clearInterval(dockTimer);
+  const active = state.projects.map((p) => p.lastRun).find((r) => r && r.id === state.activeRunId);
+  const project = active && state.projects.find((p) => p.lastRun?.id === active.id);
+  const tip = (el, text) => {
+    el.dataset.tip = text;
+    el.setAttribute('aria-label', text);
+    return el;
+  };
+  let statusPart;
+  if (active) {
+    const describe = () => `Building ${project.name} · ${active.pipeline} · ${clock(active.startedAt ?? active.queuedAt)}. Open the log`;
+    statusPart = tip(h('a', { class: 'dock-button busy', href: `#/run/${active.id}` }, icon('hammer')), describe());
+    dockTimer = setInterval(() => tip(statusPart, describe()), 1000);
+  } else {
+    statusPart = tip(h('span', { class: 'dock-button idle', role: 'img' }, icon('idle')), 'Idle: no build is running');
+  }
+
+  const route = location.hash;
+  const onProject = /^#\/p\/\d+/.test(route) && currentProject?.pipelines?.length;
+  const link = (href, glyph, text, current) =>
+    tip(h('a', { class: 'dock-button', href, 'aria-current': current ? 'page' : false }, icon(glyph)), text);
+  fill(
+    dock,
+    statusPart,
+    h('span', { class: 'dock-divider', 'aria-hidden': 'true' }),
+    onProject
+      ? tip(
+          h('button', { type: 'button', class: 'dock-button run', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => runMenu(e.currentTarget) }, icon('play')),
+          `Run a pipeline for ${currentProject.name}`,
+        )
+      : null,
+    link('#/add', 'plus', 'Add project: from this Mac or from GitHub', route === '#/add'),
+    link('#/doctor', 'mac', 'Check my Mac: tools, disk space and folder access', route === '#/doctor'),
+  );
 }
 
 // ---- Views ---------------------------------------------------------------
@@ -196,7 +399,7 @@ function pipelineCard(project, pipeline, branches, loadingBranches = false) {
     : loadingBranches
       ? loadingSelect(label)
       : h('input', { placeholder: pipeline.watch ?? 'current branch', 'aria-label': label, spellcheck: 'false' });
-  const button = h('button', { class: 'primary', type: 'submit', disabled: loadingBranches && !branches }, 'Run');
+  const button = h('button', { class: 'primary', type: 'submit', disabled: loadingBranches && !branches }, icon('play', 16), 'Run');
   return h(
     'article',
     { class: 'pipeline' },
@@ -1071,14 +1274,16 @@ async function projectView(id, tab) {
   // The page never waits for the remote: it shows at once, with the last
   // branch list if there is one, or a "Loading branches…" drop-down if not.
   const project = await api(`/projects/${id}`);
+  currentProject = project;
   const cached = branchCache.get(id);
   if (!cached || Date.now() - cached.at > 60_000) loadBranches(id);
   const branches = cached?.list;
   const loadingBranches = !branches && !branchFailures.has(id);
   const base = `#/p/${id}`;
   const watch = project.watch;
-  const watchNote =
-    watch?.error
+  const watchNote = project.blocked
+    ? null
+    : watch?.error
       ? h('div', { class: 'note warn' }, `Branch check failed: ${watch.error}`)
       : watch?.branches?.length
         ? h(
@@ -1094,7 +1299,7 @@ async function projectView(id, tab) {
     body = h(
       'div',
       {},
-      project.error ? h('div', { class: 'note bad' }, project.error) : null,
+      project.blocked ? privacyCard(project.blocked.explanation) : project.error ? h('div', { class: 'note bad' }, project.error) : null,
       project.pipelines.length
         ? [
             h(
@@ -1134,8 +1339,8 @@ async function projectView(id, tab) {
       runsTable(project.runs),
     );
   }
-  const tabLink = (key, label) =>
-    h('a', { href: key ? `${base}/${key}` : base, 'aria-current': (tab ?? '') === (key ?? '') ? 'page' : false }, label);
+  const tabLink = (key, label, glyph) =>
+    h('a', { href: key ? `${base}/${key}` : base, 'aria-current': (tab ?? '') === (key ?? '') ? 'page' : false }, icon(glyph, 16), label);
   return h(
     'section',
     {},
@@ -1146,7 +1351,7 @@ async function projectView(id, tab) {
     ),
     !project.exists ? h('div', { class: 'note bad' }, 'This folder no longer exists.') : null,
     watchNote,
-    h('nav', { class: 'tabs', 'aria-label': 'Project' }, tabLink(undefined, 'Runs'), tabLink('secrets', 'Secrets'), tabLink('settings', 'Settings')),
+    h('nav', { class: 'tabs', 'aria-label': 'Project' }, tabLink(undefined, 'Runs', 'list'), tabLink('secrets', 'Secrets', 'key'), tabLink('settings', 'Settings', 'gear')),
     body,
   );
 }
@@ -1292,7 +1497,7 @@ function doctorView() {
   const view = h('section', { class: 'doctor' });
   const summary = h('div', { class: 'note', role: 'status' }, 'Checking this Mac… This takes a few seconds.');
   const list = h('div', { class: 'panel checks' });
-  const again = h('button', { onclick: () => load() }, 'Check again');
+  const again = h('button', { onclick: () => load() }, icon('restart', 16), 'Check again');
 
   async function clear(button) {
     button.disabled = true;
@@ -1327,24 +1532,8 @@ function doctorView() {
               'div',
               { class: 'check-fix' },
               h('p', {}, check.fix.text),
-              command
-                ? h(
-                    'div',
-                    { class: 'command' },
-                    h('code', {}, command),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        onclick: async () => {
-                          await navigator.clipboard.writeText(command);
-                          toast('Copied. Paste it into Terminal.');
-                        },
-                      },
-                      'Copy',
-                    ),
-                  )
-                : null,
+              check.fix.privacy ? privacyActions() : null,
+              command ? commandRow(command) : null,
               check.fix.link ? h('a', { href: check.fix.link, target: '_blank', rel: 'noopener' }, 'How to install ↗') : null,
             )
           : null,
@@ -1418,7 +1607,9 @@ async function route(quiet = false) {
   current?.cleanup?.();
   current = view;
   fill(main, view);
+  if (!/^#\/p\/\d+/.test(hash)) currentProject = undefined;
   renderNav();
+  renderDock();
   if (!quiet) main.focus({ preventScroll: true });
 }
 
