@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import type { WriteStream } from 'node:fs';
 import { copyFile, glob, mkdir } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { CONFIG_FILE, loadConfig, parseConfig } from './config.ts';
@@ -58,6 +58,24 @@ function currentBranch(path: string): string {
   } catch {
     return 'main';
   }
+}
+
+/** Kiln's own files, which Add project writes before anyone has pushed them. */
+const SETUP_FILES = ['kiln.yml', 'fastlane/Fastfile', 'fastlane/Appfile'];
+
+/**
+ * Copies Kiln's setup files from the project folder into the build's checkout
+ * when the commit being built doesn't have them yet. Returns what was copied.
+ */
+async function borrowUnpushed(projectPath: string, checkout: string): Promise<string[]> {
+  const borrowed: string[] = [];
+  for (const file of SETUP_FILES) {
+    if (existsSync(join(checkout, file)) || !existsSync(join(projectPath, file))) continue;
+    await mkdir(dirname(join(checkout, file)), { recursive: true });
+    await copyFile(join(projectPath, file), join(checkout, file));
+    borrowed.push(file);
+  }
+  return borrowed;
 }
 
 /**
@@ -242,6 +260,12 @@ export class Runner extends EventEmitter {
       write(`Building the project folder as it is: ${project.path}\n`);
     } else {
       cwd = await this.checkout(project, branch, write);
+    }
+    if (!this.here.has(runId)) {
+      const borrowed = await borrowUnpushed(project.path, cwd);
+      if (borrowed.length) {
+        write(`${borrowed.join(' and ')} ${borrowed.length > 1 ? 'aren’t' : 'isn’t'} pushed yet, so this build uses the copy in the project folder.\n`);
+      }
     }
     const commit = await this.git(cwd, ['rev-parse', 'HEAD']).catch(() => '');
     const commitMessage = await this.git(cwd, ['log', '-1', '--format=%s']).catch(() => '');

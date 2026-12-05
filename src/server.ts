@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { CONFIG_FILE, loadConfig } from './config.ts';
 import { keystoreAliases, testAppStoreConnect, testGooglePlay } from './connect.ts';
 import { listBranches } from './branches.ts';
+import { cloneRepo, listGithubRepos } from './github-repos.ts';
+import type { RepoListing } from './github-repos.ts';
 import type { BranchList } from './branches.ts';
 import { detectProject } from './detect.ts';
 import { folderBytes, liveDoctorInput, runDoctor } from './doctor.ts';
@@ -122,6 +124,7 @@ export function startServer(options: ServerOptions): Promise<Server> {
   }
 
 
+let repoCache: { at: number; listing: RepoListing } | undefined;
   const branchCache = new Map<string, { at: number; list: BranchList }>();
   async function branchesFor(path: string, refresh: boolean): Promise<BranchList & { checkedAt: string }> {
     const cached = branchCache.get(path);
@@ -263,6 +266,24 @@ export function startServer(options: ServerOptions): Promise<Server> {
       });
     }
 
+
+    if (parts[0] === 'github' && parts[1] === 'repos' && method === 'GET') {
+      if (!repoCache || url.searchParams.has('refresh') || Date.now() - repoCache.at > 5 * 60_000) {
+        repoCache = { at: Date.now(), listing: await listGithubRepos() };
+      }
+      return send(res, 200, { ...repoCache.listing, checkedAt: new Date(repoCache.at).toISOString() });
+    }
+    if (parts[0] === 'clone' && method === 'POST') {
+      const body = await readJson(req);
+      const reposDir = join(dirname(dirname(runner.workspaceDir(0))), 'repos');
+      try {
+        const cloned = await cloneRepo({ input: String(body.url ?? ''), reposDir });
+        return send(res, 200, { path: inHome(cloned.path), reused: cloned.reused, name: cloned.link.name });
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(400, (error as Error).message);
+      }
+    }
     if (parts[0] === 'branches' && method === 'GET') {
       const path = inHome(url.searchParams.get('path'));
       if (!existsSync(join(path, '.git'))) throw new HttpError(400, 'That folder is not a git repository.');

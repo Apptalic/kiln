@@ -63,7 +63,8 @@ before(async () => {
   execFileSync('git', ['init', '-q'], { cwd: app });
   mkdirSync(join(root, 'code', 'notes'));
 
-  const home = mkdtempSync(join(tmpdir(), 'kiln-setup-home-'));
+  const home = join(root, '.kiln');
+  mkdirSync(home);
   const store = new Store(join(home, 'kiln.db'));
   const secrets = new FileSecrets(join(home, 'secrets.json'));
   const runner = new Runner({ store, home, secrets, keepAwake: false, notify: false });
@@ -144,4 +145,20 @@ test('branches can be listed for a folder being added', async () => {
   assert.equal(res.json.hasRemote, false);
   assert.equal(typeof res.json.checkedAt, 'string');
   assert.equal((await call(`/api/branches?path=${encodeURIComponent('/etc')}`)).status, 400);
+});
+
+test('a repository link is cloned into Kiln’s folder and can then be detected', async () => {
+  const bare = mkdtempSync(join(tmpdir(), 'kiln-remote-app-'));
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', join(bare, 'notes.git')]);
+  execFileSync('git', ['add', '.'], { cwd: app });
+  execFileSync('git', ['-c', 'user.email=t@e.com', '-c', 'user.name=T', 'commit', '-q', '-m', 'first'], { cwd: app });
+  execFileSync('git', ['push', '-q', join(bare, 'notes.git'), 'HEAD:main'], { cwd: app });
+  const res = await call('/api/clone', 'POST', { url: `file://${join(bare, 'notes.git')}` });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.ok(existsSync(join(res.json.path, 'pubspec.yaml')));
+  const found = await call('/api/detect', 'POST', { path: res.json.path });
+  assert.equal(found.json.kind, 'flutter');
+  const bad = await call('/api/clone', 'POST', { url: 'not a link' });
+  assert.equal(bad.status, 400);
+  assert.match(bad.json.error, /repository link/);
 });

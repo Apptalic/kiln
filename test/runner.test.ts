@@ -175,3 +175,20 @@ test('an unknown pipeline is refused straight away', () => {
     /no pipeline "nope"/i,
   );
 });
+
+test('a kiln.yml not pushed yet is taken from the project folder, and the log says so', async () => {
+  const repo = makeRepo('pipelines:\n  other:\n    steps:\n      - run: "true"\n');
+  execFileSync('git', ['rm', '-q', 'kiln.yml'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.email=t@e.com', '-c', 'user.name=T', 'commit', '-q', '-m', 'no config yet'], { cwd: repo });
+  writeFileSync(join(repo, 'kiln.yml'), 'pipelines:\n  build:\n    steps:\n      - run: test -f fastlane/Fastfile && echo has-fastfile\n');
+  mkdirSync(join(repo, 'fastlane'));
+  writeFileSync(join(repo, 'fastlane', 'Fastfile'), '# lanes');
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const queued = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
+  const run = await finished(runner, queued.id);
+  assert.equal(run.status, 'passed');
+  const log = readFileSync(runner.logPath(run.id), 'utf8');
+  assert.match(log, /pushed yet/);
+  assert.match(log, /has-fastfile/);
+});

@@ -1150,3 +1150,33 @@ pre.code {
 .watch-slot input {
   font-family: var(--mono);
 }
+
+/* ---- From GitHub ------------------------------------------------------- */
+
+.source-tabs {
+  margin: 0 0 14px;
+}
+
+.repo-row {
+  gap: 12px;
+}
+
+.repo-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+}
+
+.repo-text .sub {
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+input[type='search'] {
+  width: 100%;
+  margin-bottom: 8px;
+}

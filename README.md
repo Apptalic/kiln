@@ -45,7 +45,7 @@ npm install -g kiln-ci
    kiln
    ```
 
-2. Click **Add project** and pick your app's folder. Kiln works out what kind of app it is (Flutter, native iOS or native Android), finds its bundle ID, package name, Apple team and flavours, and asks what to ship:
+2. Click **Add project** and pick your app's folder, or open **From GitHub** to pick one of your repositories (or paste a link) and Kiln clones it for you. Kiln works out what kind of app it is (Flutter, native iOS or native Android), finds its bundle ID, package name, Apple team and flavours, and asks what to ship:
 
    - ☑ Run the tests
    - ☑ iOS → TestFlight

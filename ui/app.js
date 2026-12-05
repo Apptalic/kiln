@@ -287,6 +287,90 @@ function addProjectView() {
     );
   view.append(h('h1', {}, 'Add a project'), steps, body);
 
+  const sourceTabs = (active) =>
+    h(
+      'nav',
+      { class: 'tabs source-tabs', 'aria-label': 'Where the project is' },
+      h('a', { href: '#/add', 'aria-current': active === 'mac' ? 'page' : false, onclick: (e) => (e.preventDefault(), browse()) }, 'On this Mac'),
+      h('a', { href: '#/add', 'aria-current': active === 'github' ? 'page' : false, onclick: (e) => (e.preventDefault(), fromGithub()) }, 'From GitHub'),
+    );
+
+  async function clone(url, label) {
+    fill(body, sourceTabs('github'), h('div', { class: 'note', role: 'status' }, `Cloning ${label}… Big projects can take a minute or two.`));
+    try {
+      const cloned = await api('/clone', { method: 'POST', body: { url } });
+      if (cloned.reused) toast(`${label} was cloned before; Kiln fetched the latest.`);
+      inspect(cloned.path);
+    } catch (e) {
+      fromGithub(e.message);
+    }
+  }
+
+  async function fromGithub(problem) {
+    markStep(0);
+    const link = h('input', {
+      placeholder: 'https://github.com/owner/repo, or owner/repo',
+      'aria-label': 'Repository link',
+      spellcheck: 'false',
+      autocomplete: 'off',
+    });
+    const search = h('input', { placeholder: 'Search your repositories', 'aria-label': 'Search your repositories', type: 'search' });
+    const list = h('div', { class: 'panel folder-list' }, h('p', { class: 'empty-row' }, 'Loading your repositories…'));
+    fill(
+      body,
+      sourceTabs('github'),
+      h('p', { class: 'lede' }, 'Kiln clones the repository into its own folder, then sets it up. It uses the git access this Mac already has, so private repositories work if your login can see them.'),
+      problem ? h('div', { class: 'note bad', role: 'alert' }, problem) : null,
+      h(
+        'form',
+        {
+          class: 'form-row',
+          onsubmit: (e) => {
+            e.preventDefault();
+            if (link.value.trim()) clone(link.value.trim(), link.value.trim());
+          },
+        },
+        link,
+        h('button', { class: 'primary', type: 'submit' }, 'Clone'),
+      ),
+      h('h2', {}, 'Your repositories'),
+      search,
+      list,
+    );
+    let listing;
+    try {
+      listing = await api('/github/repos');
+    } catch (e) {
+      fill(list, h('p', { class: 'empty-row' }, e.message));
+      return;
+    }
+    if (!listing.available) {
+      fill(list, h('p', { class: 'empty-row' }, listing.reason, ' You can still paste a link above.'));
+      return;
+    }
+    const render = () => {
+      const q = search.value.trim().toLowerCase();
+      const shown = listing.repos
+        .filter((r) => !q || r.fullName.toLowerCase().includes(q) || r.description.toLowerCase().includes(q))
+        .slice(0, 60);
+      fill(
+        list,
+        shown.length
+          ? shown.map((repo) =>
+              h(
+                'button',
+                { type: 'button', class: 'folder repo-row', onclick: () => clone(repo.fullName, repo.fullName) },
+                h('span', { class: 'repo-text' }, h('span', { class: 'folder-name' }, repo.fullName), repo.description ? h('span', { class: 'sub' }, repo.description) : null),
+                repo.private ? h('span', { class: 'tag' }, 'private') : null,
+              ),
+            )
+          : h('p', { class: 'empty-row' }, 'No repositories match.'),
+      );
+    };
+    search.addEventListener('input', render);
+    render();
+  }
+
   async function browse(path) {
     markStep(0);
     const error = h('p', { class: 'error-text', role: 'alert' });
@@ -303,7 +387,8 @@ function addProjectView() {
       spellcheck: 'false',
       autocomplete: 'off',
     });
-    fill(body, 
+    fill(body,
+      sourceTabs('mac'),
       h('p', { class: 'lede' }, 'Pick your app’s folder: the git repository with its code. Kiln reads it and sets everything up.'),
       h(
         'form',
@@ -525,7 +610,10 @@ function addProjectView() {
             });
             await loadState();
             location.hash = `#/p/${done.project.id}/secrets`;
-            toast(done.wroteFastfile ? 'Wrote kiln.yml and fastlane/Fastfile. Now add the keys.' : 'Wrote kiln.yml. Now add the keys.');
+            toast(
+              `${done.wroteFastfile ? 'Wrote kiln.yml and fastlane/Fastfile' : 'Wrote kiln.yml'}. Now add the keys. ` +
+                'Builds use these files straight away; commit and push them when you’re ready.',
+            );
           } catch (e) {
             error.textContent = e.message;
             event.currentTarget.disabled = false;
