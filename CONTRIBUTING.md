@@ -34,7 +34,15 @@ Please don't open public issues for security problems. See [SECURITY.md](SECURIT
 
 ## Releasing
 
-1. Bump the version in `package.json` and add a `CHANGELOG.md` entry.
-2. `npm whoami` (log in again with `npm login` if it fails), then `npm publish --access public`.
-3. Wait until `npm view kiln-ci version` shows the new version (npm takes a few minutes).
-4. With [Apptalic/homebrew-tap](https://github.com/Apptalic/homebrew-tap) cloned next to this repo, run `scripts/update-homebrew.sh`. It points the formula at the new version and pushes it.
+Releases run in GitHub Actions ([`release.yml`](.github/workflows/release.yml)):
+
+1. Bump the version in `package.json` (`npm version 0.6.0 --no-git-tag-version`) and rename the changelog's `## Unreleased` heading to `## 0.6.0`.
+2. Commit, push to `main`, then tag and push the tag:
+   ```bash
+   git tag v0.6.0 && git push origin v0.6.0
+   ```
+3. The workflow checks the tag matches `package.json` and the changelog, runs the tests, publishes to npm, waits for npm to serve it, points the Homebrew formula at it, and creates the GitHub release. Re-running it is safe: steps already done are skipped.
+
+npm trusts this workflow directly (Trusted Publishing), so no npm token is stored. The Homebrew tap is updated with the `TAP_DEPLOY_KEY` secret, a deploy key with write access to [Apptalic/homebrew-tap](https://github.com/Apptalic/homebrew-tap) only.
+
+By hand, if Actions is down: `npm publish --access public`, wait until `npm view kiln-ci version` shows it, then run `scripts/update-homebrew.sh` with the tap cloned next to this repo.

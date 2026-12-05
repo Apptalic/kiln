@@ -15,7 +15,8 @@ url="$(npm view "kiln-ci@$version" dist.tarball 2>/dev/null || true)"
 [ -n "$url" ] || { echo "kiln-ci@$version isn't on npm yet. Publish it first (it can take a few minutes to appear)." >&2; exit 1; }
 sha="$(curl -fsSL "$url" | shasum -a 256 | cut -d' ' -f1)"
 
-sed -i '' -E "s#^  url \".*\"#  url \"$url\"#; s#^  sha256 \".*\"#  sha256 \"$sha\"#" "$formula"
+sed -E "s#^  url \".*\"#  url \"$url\"#; s#^  sha256 \".*\"#  sha256 \"$sha\"#" "$formula" > "$formula.new"
+mv "$formula.new" "$formula"
 ruby -c "$formula" >/dev/null
 
 git -C "$tap" add Formula/kiln.rb
@@ -24,5 +25,5 @@ if git -C "$tap" diff --cached --quiet; then
   exit 0
 fi
 git -C "$tap" commit -q -m "kiln $version"
-git -C "$tap" push -q origin main
+git -C "$tap" push -q origin HEAD:main
 echo "Homebrew now installs kiln $version: brew upgrade apptalic/tap/kiln"
