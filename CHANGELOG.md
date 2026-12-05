@@ -3,6 +3,7 @@
 ## 0.5.0
 
 - **Add a project from GitHub.** Add project has a **From GitHub** tab: paste a link (https, SSH or owner/name, from GitHub, GitLab or Bitbucket) or pick from your repositories and your organisations'. Kiln clones it into its own folder (`~/.kiln/repos`), over SSH when your key works without a prompt, or with the GitHub CLI's login, then sets it up as usual. Adding the same repository again reuses the clone.
+- Drop-downs match Kiln's inputs and buttons: the same height as the button beside them, proper padding, and a chevron that follows light and dark mode.
 - Builds work straight after setup: if the commit being built doesn't have `kiln.yml` or the Fastfile yet, Kiln uses the copies in the project folder, and the log says so.
 
 ## 0.4.0
