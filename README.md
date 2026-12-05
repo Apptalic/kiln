@@ -31,11 +31,19 @@ What to expect:
 
 ## Install
 
-Needs Node 23.6 or newer, and git.
+With Homebrew:
+
+```bash
+brew install apptalic/tap/kiln
+```
+
+Or with npm (Node 23.6 or newer):
 
 ```bash
 npm install -g kiln-ci
 ```
+
+Kiln also needs git, and the tools your apps build with. **Check my Mac** tells you what's missing.
 
 ## Quick start
 

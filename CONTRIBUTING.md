@@ -31,3 +31,10 @@ KILN_HOME=/tmp/kiln-dev npm start -- --port 4499
 ## Security
 
 Please don't open public issues for security problems. See [SECURITY.md](SECURITY.md).
+
+## Releasing
+
+1. Bump the version in `package.json` and add a `CHANGELOG.md` entry.
+2. `npm whoami` (log in again with `npm login` if it fails), then `npm publish --access public`.
+3. Wait until `npm view kiln-ci version` shows the new version (npm takes a few minutes).
+4. With [Apptalic/homebrew-tap](https://github.com/Apptalic/homebrew-tap) cloned next to this repo, run `scripts/update-homebrew.sh`. It points the formula at the new version and pushes it.
