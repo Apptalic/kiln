@@ -1219,3 +1219,8 @@ input[type='search'] {
   width: 100%;
   margin-bottom: 8px;
 }
+
+select.loading {
+  color: var(--muted);
+  font-style: italic;
+}

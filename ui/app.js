@@ -179,13 +179,24 @@ function branchSelect(list, { preferred, label, allowUnpushed = false } = {}) {
   );
 }
 
-function pipelineCard(project, pipeline, branches) {
+/** A drop-down that can't be used yet, saying it's loading, so nothing can be typed in the meantime. */
+function loadingSelect(label) {
+  return h(
+    'select',
+    { 'aria-label': label, 'aria-busy': 'true', disabled: true, class: 'loading' },
+    h('option', {}, 'Loading branches…'),
+  );
+}
+
+function pipelineCard(project, pipeline, branches, loadingBranches = false) {
   const missing = pipeline.secrets.filter((name) => !project.secrets.find((s) => s.name === name)?.set);
   const label = `Branch to build for ${pipeline.title}`;
   const branch = branches?.branches.length
     ? branchSelect(branches, { preferred: pipeline.watch, label })
-    : h('input', { placeholder: pipeline.watch ?? 'current branch', 'aria-label': label, spellcheck: 'false' });
-  const button = h('button', { class: 'primary', type: 'submit' }, 'Run');
+    : loadingBranches
+      ? loadingSelect(label)
+      : h('input', { placeholder: pipeline.watch ?? 'current branch', 'aria-label': label, spellcheck: 'false' });
+  const button = h('button', { class: 'primary', type: 'submit', disabled: loadingBranches && !branches }, 'Run');
   return h(
     'article',
     { class: 'pipeline' },
@@ -533,7 +544,7 @@ function addProjectView() {
       Boolean(found.android),
     );
     const watchText = h('input', { value: 'beta', 'aria-label': 'Branch that builds betas', spellcheck: 'false' });
-    const watchSlot = h('div', { class: 'watch-slot' }, watchText);
+    const watchSlot = h('div', { class: 'watch-slot' }, loadingSelect('Branch that builds betas'));
     let watchSelect;
     const watch = {
       get value() {
@@ -542,7 +553,10 @@ function addProjectView() {
     };
     api(`/branches?path=${encodeURIComponent(found.path)}`)
       .then((list) => {
-        if (!list.branches.length) return;
+        if (!list.branches.length) {
+          fill(watchSlot, watchText);
+          return;
+        }
         watchSelect = branchSelect(list, {
           preferred: list.branches.some((b) => b.name === 'beta') ? 'beta' : undefined,
           label: 'Branch that builds betas',
@@ -560,7 +574,7 @@ function addProjectView() {
         watchText.placeholder = 'Branch name';
         showPreview();
       })
-      .catch(() => undefined);
+      .catch(() => fill(watchSlot, watchText));
     const flavor = found.flavors.length
       ? h(
           'select',
@@ -1026,23 +1040,41 @@ function settingsView(project) {
   );
 }
 
+// Each project's last branch list, kept for the whole visit so switching
+// projects shows it at once. A list older than a minute is refreshed quietly.
 const branchCache = new Map();
+const branchLoads = new Set();
+const branchFailures = new Set();
+const branchNames = (list) => list.branches.map((b) => `${b.name}:${b.local}:${b.remote}`).join('|');
+
+function loadBranches(id, { refresh = false } = {}) {
+  if (branchLoads.has(id)) return;
+  branchLoads.add(id);
+  api(`/projects/${id}/branches${refresh ? '?refresh=1' : ''}`)
+    .then((list) => {
+      const before = branchCache.get(id)?.list;
+      branchCache.set(id, { list, at: Date.now() });
+      branchFailures.delete(id);
+      // Only redraw when something changed, so a branch you just picked stays picked.
+      if ((!before || branchNames(before) !== branchNames(list) || refresh) && location.hash.startsWith(`#/p/${id}`)) {
+        route(true);
+      }
+    })
+    .catch(() => {
+      branchFailures.add(id);
+      if (!branchCache.has(id) && location.hash.startsWith(`#/p/${id}`)) route(true);
+    })
+    .finally(() => branchLoads.delete(id));
+}
 
 async function projectView(id, tab) {
-  // Branches can take a moment to come back from the remote, or longer when
-  // offline, so the page doesn't wait: it shows at once and redraws with the
-  // drop-downs when they arrive.
+  // The page never waits for the remote: it shows at once, with the last
+  // branch list if there is one, or a "Loading branches…" drop-down if not.
   const project = await api(`/projects/${id}`);
-  const branches = branchCache.get(id);
-  if (!branches) {
-    api(`/projects/${id}/branches`)
-      .then((list) => {
-        branchCache.set(id, list);
-        setTimeout(() => branchCache.delete(id), 30_000);
-        if (location.hash.startsWith(`#/p/${id}`)) route(true);
-      })
-      .catch(() => undefined);
-  }
+  const cached = branchCache.get(id);
+  if (!cached || Date.now() - cached.at > 60_000) loadBranches(id);
+  const branches = cached?.list;
+  const loadingBranches = !branches && !branchFailures.has(id);
   const base = `#/p/${id}`;
   const watch = project.watch;
   const watchNote =
@@ -1069,7 +1101,9 @@ async function projectView(id, tab) {
               'div',
               { class: 'section-head' },
               h('h2', {}, 'Pipelines'),
-              branches
+              loadingBranches
+                ? h('div', { class: 'branch-source', role: 'status' }, 'Loading branches…')
+                : branches
                 ? h(
                     'div',
                     { class: 'branch-source' },
@@ -1081,11 +1115,10 @@ async function projectView(id, tab) {
                       {
                         type: 'button',
                         class: 'link-button',
-                        onclick: async (event) => {
+                        onclick: (event) => {
                           event.currentTarget.disabled = true;
-                          const fresh = await api(`/projects/${project.id}/branches?refresh=1`).catch(() => undefined);
-                          if (fresh) branchCache.set(project.id, fresh);
-                          route(true);
+                          event.currentTarget.textContent = 'Refreshing…';
+                          loadBranches(project.id, { refresh: true });
                         },
                       },
                       'Refresh',
@@ -1094,7 +1127,7 @@ async function projectView(id, tab) {
                 : null,
             ),
             branches?.remoteError ? h('div', { class: 'note warn' }, branches.remoteError) : null,
-            h('div', { class: 'pipelines' }, project.pipelines.map((p) => pipelineCard(project, p, branches))),
+            h('div', { class: 'pipelines' }, project.pipelines.map((p) => pipelineCard(project, p, branches, loadingBranches))),
           ]
         : null,
       h('h2', {}, 'Runs'),

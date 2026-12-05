@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- While a project's branches load, the branch box shows **Loading branches…** and can't be typed in, and Run waits. If they can't be loaded (offline, no remote), it becomes a box to type a branch name in.
+- Switching between projects shows each one's branches at once: Kiln keeps the last list and refreshes it quietly, redrawing only if the branches changed, so a branch you picked stays picked.
+
 ## 0.5.1
 
 - Drop-downs match Kiln's inputs and buttons: the same height as the button beside them, proper padding, and a chevron that follows light and dark mode.
