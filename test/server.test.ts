@@ -10,6 +10,7 @@ import { Runner } from '../src/runner.ts';
 import { FileSecrets } from '../src/secrets.ts';
 import { startServer } from '../src/server.ts';
 import type { Server } from 'node:http';
+import { UpdateChecker } from '../src/updates.ts';
 import { Store } from '../src/store.ts';
 import { Watcher } from '../src/watcher.ts';
 
@@ -60,7 +61,8 @@ before(async () => {
   const watcher = new Watcher({ store, runner, lsRemote: async () => undefined });
   projectId = store.addProject(repo, 'Demo').id;
   sharedStore = store;
-  server = await startServer({ store, runner, watcher, secrets, token: TOKEN, port: 0 });
+  const updates = new UpdateChecker({ current: '0.5.2', method: 'npm', serviceInstalled: false, fetchLatest: async () => '0.6.0' });
+  server = await startServer({ store, runner, watcher, secrets, token: TOKEN, port: 0, updates });
   port = (server.address() as AddressInfo).port;
 });
 
@@ -144,4 +146,16 @@ test('Check my Mac lists its checks, and clearing build copies reports what it f
   const cleared = await call('/api/doctor/clear', { method: 'POST', kiln: true });
   assert.equal(cleared.status, 200);
   assert.equal(typeof JSON.parse(cleared.body).freed, 'number');
+});
+
+test('tells the page when a newer Kiln is out', async () => {
+  const res = await call('/api/version');
+  assert.equal(res.status, 200);
+  assert.deepEqual(JSON.parse(res.body), {
+    current: '0.5.2',
+    latest: '0.6.0',
+    updateAvailable: true,
+    command: 'npm install -g kiln-ci@latest',
+  });
+  assert.equal((await call('/api/version', { cookie: false })).status, 401);
 });

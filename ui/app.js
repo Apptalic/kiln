@@ -1422,6 +1422,76 @@ async function route(quiet = false) {
   if (!quiet) main.focus({ preventScroll: true });
 }
 
+const DISMISSED_UPDATE = 'kiln.dismissedUpdate';
+
+function remembered(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function remember(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private window: the notice just comes back next time.
+  }
+}
+
+async function showUpdate() {
+  const box = document.getElementById('update');
+  let info;
+  try {
+    info = await api('/version');
+  } catch {
+    return;
+  }
+  if (!info.updateAvailable || remembered(DISMISSED_UPDATE) === info.latest) {
+    box.hidden = true;
+    return;
+  }
+  fill(
+    box,
+    h(
+      'section',
+      { class: 'update', 'aria-label': 'Update available' },
+      h('p', { class: 'update-title' }, `Kiln ${info.latest} is out`),
+      h('p', { class: 'update-note' }, `You have ${info.current}. To update, run this in Terminal:`),
+      h('code', {}, info.command),
+      h(
+        'div',
+        { class: 'update-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            onclick: async () => {
+              await navigator.clipboard.writeText(info.command);
+              toast('Copied. Paste it into Terminal.');
+            },
+          },
+          'Copy',
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'quiet',
+            onclick: () => {
+              remember(DISMISSED_UPDATE, info.latest);
+              box.hidden = true;
+            },
+          },
+          'Not now',
+        ),
+      ),
+    ),
+  );
+  box.hidden = false;
+}
+
 window.addEventListener('hashchange', () => route());
 
 (async () => {
@@ -1432,6 +1502,8 @@ window.addEventListener('hashchange', () => route());
     return;
   }
   await route();
+  showUpdate();
+  setInterval(showUpdate, 6 * 60 * 60 * 1000);
   const events = new EventSource('/api/events');
   events.addEventListener('run', scheduleRefresh);
 })();

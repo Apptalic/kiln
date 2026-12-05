@@ -1224,3 +1224,60 @@ select.loading {
   color: var(--muted);
   font-style: italic;
 }
+
+/* ---- Update notice -------------------------------------------------- */
+
+.update {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update p {
+  margin: 0;
+}
+
+.update-title {
+  font: 700 15px/1.25 var(--display);
+}
+
+.update-note {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.update code {
+  font: 12px/1.45 var(--mono);
+  background: var(--sunken);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.update-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.update-actions button {
+  min-height: 32px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+button.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+button.quiet:hover {
+  color: var(--ink);
+  border-color: var(--line);
+}

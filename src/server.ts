@@ -18,6 +18,7 @@ import { describeSecret, generateSetup } from './generate.ts';
 import type { SetupChoices } from './generate.ts';
 import type { LogEvent, Runner } from './runner.ts';
 import type { SecretStore } from './secrets.ts';
+import type { UpdateChecker } from './updates.ts';
 import type { RunRecord, Store } from './store.ts';
 import type { Watcher } from './watcher.ts';
 
@@ -30,6 +31,8 @@ export interface ServerOptions {
   port: number;
   /** The folder the folder browser and setup may use. Defaults to your home folder. */
   root?: string;
+  /** Tells the page when a newer Kiln is out. Left out in tests. */
+  updates?: UpdateChecker;
 }
 
 const UI_DIR = fileURLToPath(new URL('../ui/', import.meta.url));
@@ -232,6 +235,10 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       });
     }
     if (parts[0] === 'events' && method === 'GET') return streamEvents(req, res);
+    if (parts[0] === 'version' && method === 'GET') {
+      const status = await options.updates?.status();
+      return send(res, 200, status ?? { updateAvailable: false });
+    }
 
 
 

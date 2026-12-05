@@ -45,6 +45,18 @@ npm install -g kiln-ci
 
 Kiln also needs git, and the tools your apps build with. **Check my Mac** tells you what's missing.
 
+### Updating
+
+When a new version is out, Kiln says so in its sidebar with the command to run. With Homebrew:
+
+```bash
+brew upgrade apptalic/tap/kiln && kiln service restart
+```
+
+With npm, `npm install -g kiln-ci@latest && kiln service restart`. Leave out `kiln service restart` if Kiln doesn't run in the background. To check from Terminal, run `kiln version`.
+
+Kiln asks npm for its latest version every few hours, the same request as `npm view kiln-ci`. Nothing about you or your projects is sent. Set `KILN_NO_UPDATE_CHECK=1` to turn it off.
+
 ## Quick start
 
 1. Start Kiln. It opens in your browser:
@@ -148,6 +160,8 @@ pipelines:
 | `kiln status` | Each project's latest run |
 | `kiln doctor` | Check this Mac has what builds need, with fixes |
 | `kiln service install` / `uninstall` | Start Kiln at login, or stop doing so |
+| `kiln service restart` | Restart the background Kiln, after an update |
+| `kiln version` | Which version you have, and whether a newer one is out |
 
 ## Security
 

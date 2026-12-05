@@ -15,6 +15,7 @@ import { createSecretStore } from './secrets.ts';
 import { startServer } from './server.ts';
 import { Store } from './store.ts';
 import type { RunRecord } from './store.ts';
+import { UpdateChecker, currentVersion, installMethod, upgradeSafePath } from './updates.ts';
 import { Watcher } from './watcher.ts';
 
 const HOME = resolve(process.env.KILN_HOME ?? join(homedir(), '.kiln'));
@@ -43,6 +44,30 @@ function flag(args: string[], name: string): string | undefined {
 
 function has(args: string[], name: string): boolean {
   return args.includes(`--${name}`);
+}
+
+function serviceInstalled(): boolean {
+  return existsSync(LAUNCH_AGENT) && readFileSync(LAUNCH_AGENT, 'utf8').trim() !== '';
+}
+
+function updateChecker() {
+  return new UpdateChecker({
+    current: currentVersion(),
+    method: installMethod(fileURLToPath(import.meta.url)),
+    serviceInstalled: serviceInstalled(),
+    disabled: Boolean(process.env.KILN_NO_UPDATE_CHECK),
+  });
+}
+
+async function version() {
+  console.log(`Kiln ${currentVersion()}`);
+  if (process.env.KILN_NO_UPDATE_CHECK) return;
+  const status = await updateChecker().status();
+  if (status.updateAvailable) {
+    console.log(`Kiln ${status.latest} is out. To update, run:\n  ${status.command}`);
+  } else if (status.latest) {
+    console.log('This is the latest version.');
+  }
 }
 
 function services() {
@@ -129,7 +154,7 @@ async function start(args: string[]) {
   const { store, secrets, runner } = services();
   const watcher = new Watcher({ store, runner });
   try {
-    await startServer({ store, runner, watcher, secrets, token, port });
+    await startServer({ store, runner, watcher, secrets, token, port, updates: updateChecker() });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
       fail(`Port ${port} is in use. Kiln may already be running: open http://127.0.0.1:${port}/?token=${token}`);
@@ -284,8 +309,12 @@ function service(args: string[]) {
     console.log('Kiln will no longer start at login.');
     return;
   }
-  const cli = fileURLToPath(import.meta.url);
+  const restart = args[0] === 'restart';
+  if (restart && !serviceInstalled()) fail('Kiln is not set to run in the background. Run: kiln service install');
+  const cli = upgradeSafePath(fileURLToPath(import.meta.url), existsSync);
+  const node = upgradeSafePath(process.execPath, existsSync);
   mkdirSync(join(homedir(), 'Library', 'LaunchAgents'), { recursive: true });
+  const existed = serviceInstalled();
   mkdirSync(join(HOME, 'logs'), { recursive: true });
   writeFileSync(
     LAUNCH_AGENT,
@@ -296,7 +325,7 @@ function service(args: string[]) {
   <key>Label</key><string>dev.kiln-ci</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${process.execPath}</string>
+    <string>${node}</string>
     <string>${cli}</string>
     <string>start</string>
     <string>--no-open</string>
@@ -315,8 +344,19 @@ function service(args: string[]) {
 </plist>
 `,
   );
-  execFile('launchctl', ['load', '-w', LAUNCH_AGENT], () => undefined);
+  if (restart || existed) {
+    try {
+      execFileSync('launchctl', ['unload', LAUNCH_AGENT], { stdio: 'ignore' });
+    } catch {
+      // Not loaded yet: nothing to stop.
+    }
+  }
+  execFileSync('launchctl', ['load', '-w', LAUNCH_AGENT], { stdio: 'ignore' });
   const { token, port } = settings();
+  if (restart) {
+    console.log(`Kiln ${currentVersion()} is running in the background again.`);
+    return;
+  }
   console.log('Kiln now starts when you log in and keeps running in the background.');
   console.log(`Open it at http://127.0.0.1:${port}/?token=${token}`);
 }
@@ -336,7 +376,9 @@ const HELP = `Kiln: build, test and ship apps from your own Mac.
   kiln status                  Each project's latest run
   kiln doctor                  Check this Mac has what builds need
   kiln service install         Start Kiln at login, in the background
+  kiln service restart         Restart the background Kiln, after an update
   kiln service uninstall       Stop starting it at login
+  kiln version                 Which version you have, and whether a newer one is out
 `;
 
 const [command = 'start', ...rest] = process.argv.slice(2);
@@ -370,6 +412,11 @@ switch (command) {
     break;
   case 'service':
     service(rest);
+    break;
+  case 'version':
+  case '--version':
+  case '-v':
+    await version();
     break;
   case 'help':
   case '--help':

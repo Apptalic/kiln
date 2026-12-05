@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Kiln tells you when a new version is out.** The sidebar shows the new version and the command to update, matched to how you installed Kiln (Homebrew or npm), with Copy and Not now. `kiln version` says the same in Terminal. Kiln asks npm every few hours; `KILN_NO_UPDATE_CHECK=1` turns it off.
+- `kiln service restart` restarts the background Kiln after an update.
+- The background service now survives `brew upgrade`: it points at Homebrew's `opt` links instead of a versioned folder that the upgrade removes. Run `kiln service restart` once after updating to switch over.
+
 ## 0.5.2
 
 - While a project's branches load, the branch box shows **Loading branches…** and can't be typed in, and Run waits. If they can't be loaded (offline, no remote), it becomes a box to type a branch name in.
