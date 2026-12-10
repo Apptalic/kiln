@@ -1,6 +1,6 @@
 {
   "name": "kiln-ci",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Build, test and ship mobile apps from your own Mac, with a web UI. A free, local alternative to hosted mobile CI.",
   "license": "MIT",
   "author": "Apptalic",
