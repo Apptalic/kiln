@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -19,6 +20,7 @@ let server: Server;
 let port: number;
 let projectId: number;
 let sharedStore: Store;
+let sharedRunner: Runner;
 
 function call(
   path: string,
@@ -61,6 +63,7 @@ before(async () => {
   const watcher = new Watcher({ store, runner, lsRemote: async () => undefined });
   projectId = store.addProject(repo, 'Demo').id;
   sharedStore = store;
+  sharedRunner = runner;
   const updates = new UpdateChecker({ current: '0.5.2', method: 'npm', serviceInstalled: false, fetchLatest: async () => '0.6.0' });
   server = await startServer({ store, runner, watcher, secrets, token: TOKEN, port: 0, updates });
   port = (server.address() as AddressInfo).port;
@@ -165,4 +168,52 @@ test('restarting needs the background service', async () => {
   assert.equal(res.status, 400);
   assert.match(JSON.parse(res.body).error, /background/);
   assert.equal(JSON.parse((await call('/api/state')).body).restartable, false);
+});
+
+function readEvents(path: string, until: (text: string) => boolean): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      { host: '127.0.0.1', port, path, headers: { Host: `127.0.0.1:${port}`, Cookie: `kiln_token=${TOKEN}` } },
+      (res) => {
+        let text = '';
+        res.on('data', (chunk) => {
+          text += chunk;
+          if (until(text)) {
+            req.destroy();
+            resolve(text);
+          }
+        });
+      },
+    );
+    req.on('error', (error) => (error.message.includes('aborted') || error.message.includes('socket hang up') ? undefined : reject(error)));
+    req.setTimeout(5000, () => {
+      req.destroy();
+      reject(new Error('No such event arrived.'));
+    });
+    req.end();
+  });
+}
+
+test('a build kiln run is doing in another process shows as the running build, with its log live', async () => {
+  const cliProcess = spawn('sleep', ['60'], { stdio: 'ignore' });
+  try {
+    for (const stale of sharedStore.runs({ status: 'running' })) sharedStore.updateRun(stale.id, { status: 'failed' });
+    const run = sharedStore.createRun({ projectId, pipeline: 'build', trigger: 'cli', owner: cliProcess.pid });
+    sharedStore.updateRun(run.id, { status: 'running', startedAt: new Date().toISOString() });
+    const state = JSON.parse((await call('/api/state')).body);
+    assert.equal(state.activeRunId, run.id);
+
+    const log = sharedRunner.logPath(run.id);
+    mkdirSync(join(log, '..'), { recursive: true });
+    writeFileSync(log, 'first line\n');
+    const events = readEvents(`/api/runs/${run.id}/events`, (text) => text.includes('later line'));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    appendFileSync(log, 'later line\n');
+    const text = await events;
+    assert.match(text, /first line/);
+    assert.match(text, /later line/);
+    sharedStore.updateRun(run.id, { status: 'passed', finishedAt: new Date().toISOString() });
+  } finally {
+    cliProcess.kill();
+  }
 });

@@ -28,6 +28,8 @@ export interface RunRecord {
   startedAt?: string;
   finishedAt?: string;
   artifacts: string[];
+  /** The process that runs this build: the background Kiln or a "kiln run". */
+  owner?: number;
 }
 
 type Row = Record<string, string | number | null>;
@@ -51,6 +53,7 @@ function toRun(row: Row): RunRecord {
     startedAt: text('started_at'),
     finishedAt: text('finished_at'),
     artifacts: JSON.parse(String(row.artifacts ?? '[]')),
+    owner: row.owner_pid === null || row.owner_pid === undefined ? undefined : Number(row.owner_pid),
   };
 }
 
@@ -73,6 +76,7 @@ const COLUMNS: Record<string, string> = {
   startedAt: 'started_at',
   finishedAt: 'finished_at',
   artifacts: 'artifacts',
+  owner: 'owner_pid',
 };
 
 /** Projects, run history, secret names and branch heads, in one SQLite file. */
@@ -120,6 +124,8 @@ export class Store {
         PRIMARY KEY (project_id, branch)
       );
     `);
+    const columns = (this.db.prepare('PRAGMA table_info(runs)').all() as Row[]).map((c) => c.name);
+    if (!columns.includes('owner_pid')) this.db.exec('ALTER TABLE runs ADD COLUMN owner_pid INTEGER');
     this.db.exec('PRAGMA foreign_keys = ON;');
   }
 
@@ -159,13 +165,22 @@ export class Store {
     trigger: RunTrigger;
     branch?: string;
     commit?: string;
+    owner?: number;
   }): RunRecord {
     const result = this.db
       .prepare(
-        `INSERT INTO runs (project_id, pipeline, status, trigger, branch, commit_sha, queued_at)
-         VALUES (?, ?, 'queued', ?, ?, ?, ?)`,
+        `INSERT INTO runs (project_id, pipeline, status, trigger, branch, commit_sha, queued_at, owner_pid)
+         VALUES (?, ?, 'queued', ?, ?, ?, ?, ?)`,
       )
-      .run(input.projectId, input.pipeline, input.trigger, input.branch ?? null, input.commit ?? null, now());
+      .run(
+        input.projectId,
+        input.pipeline,
+        input.trigger,
+        input.branch ?? null,
+        input.commit ?? null,
+        now(),
+        input.owner ?? null,
+      );
     return this.run(Number(result.lastInsertRowid))!;
   }
 
@@ -174,7 +189,7 @@ export class Store {
     if (entries.length > 0) {
       const sets = entries.map(([key]) => `${COLUMNS[key]} = ?`).join(', ');
       const values = entries.map(([key, value]) =>
-        key === 'artifacts' ? JSON.stringify(value ?? []) : value === undefined ? null : (value as string),
+        key === 'artifacts' ? JSON.stringify(value ?? []) : value === undefined ? null : (value as string | number),
       );
       this.db.prepare(`UPDATE runs SET ${sets} WHERE id = ?`).run(...values, id);
     }

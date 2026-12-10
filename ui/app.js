@@ -138,7 +138,11 @@ function renderNav() {
         h(
           'span',
           { class: 'sub' },
-          last ? `${last.pipeline} · ${ago(last.finishedAt ?? last.queuedAt)}` : 'No runs yet',
+          !last
+            ? 'No runs yet'
+            : last.status === 'running'
+              ? `${last.pipeline} · started ${ago(last.startedAt ?? last.queuedAt)}`
+              : `${last.pipeline} · ${ago(last.finishedAt ?? last.queuedAt)}`,
         ),
       );
     }),

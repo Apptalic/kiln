@@ -29,6 +29,8 @@ export interface RunnerOptions {
   notify?: boolean;
   /** Called after every run ends, for example to post a GitHub status. */
   onFinish?: (run: RunRecord, project: Project) => Promise<void> | void;
+  /** This process's id, recorded on the runs it starts. Defaults to process.pid. */
+  pid?: number;
 }
 
 export interface EnqueueInput {
@@ -50,6 +52,15 @@ const DONE: RunStatus[] = ['passed', 'failed', 'cancelled'];
 
 export function isDone(status: RunStatus): boolean {
   return DONE.includes(status);
+}
+
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
 function currentBranch(path: string): string {
@@ -88,12 +99,16 @@ export class Runner extends EventEmitter {
   private readonly here = new Set<number>();
   private active?: { runId: number; child?: ChildProcess; cancelled: boolean; timedOut: boolean };
   private busy = false;
+  private readonly seen = new Map<number, string>();
+  private primed = false;
 
   private readonly options: RunnerOptions;
+  readonly pid: number;
 
   constructor(options: RunnerOptions) {
     super();
     this.options = options;
+    this.pid = options.pid ?? process.pid;
   }
 
   logPath(runId: number): string {
@@ -112,6 +127,49 @@ export class Runner extends EventEmitter {
     return this.active?.runId;
   }
 
+  /** The build running now, here or in a "kiln run" in another process. */
+  get busyRunId(): number | undefined {
+    if (this.active) return this.active.runId;
+    return this.options.store.runs({ status: 'running', limit: 20 }).find((run) => this.runsElsewhere(run))?.id;
+  }
+
+  private runsElsewhere(run: RunRecord): boolean {
+    return run.owner !== undefined && run.owner !== this.pid && processAlive(run.owner);
+  }
+
+  /**
+   * Reports runs that another Kiln process changes, such as a "kiln run" in a
+   * terminal, as 'run' events, and marks one failed if its process has died.
+   */
+  syncFromStore(): void {
+    const { store } = this.options;
+    for (let run of store.runs({ limit: 50 })) {
+      if (run.owner === this.pid) continue;
+      let orphaned = false;
+      if (!isDone(run.status) && run.owner !== undefined && !processAlive(run.owner)) {
+        orphaned = true;
+        run = store.updateRun(run.id, {
+          status: 'failed',
+          message: 'The kiln run that started this build stopped before it finished.',
+          finishedAt: new Date().toISOString(),
+        });
+      }
+      const signature = `${run.status}|${run.startedAt ?? ''}|${run.finishedAt ?? ''}|${run.commit ?? ''}`;
+      const before = this.seen.get(run.id);
+      this.seen.set(run.id, signature);
+      if (before !== signature && (this.primed || orphaned || !isDone(run.status))) this.emit('run', run);
+    }
+    this.primed = true;
+  }
+
+  /** Keeps syncing from the store. Returns a function that stops it. */
+  follow(intervalMs = 1000): () => void {
+    this.syncFromStore();
+    const timer = setInterval(() => this.syncFromStore(), intervalMs);
+    timer.unref();
+    return () => clearInterval(timer);
+  }
+
   hasQueued(projectId: number, pipeline: string): boolean {
     return this.queue.some((id) => {
       const queued = this.options.store.run(id);
@@ -119,10 +177,14 @@ export class Runner extends EventEmitter {
     });
   }
 
-  /** After a restart: a run that was going is marked failed, and queued runs run. */
+  /**
+   * After a restart: a run that was going is marked failed, and queued runs
+   * run. Runs that a live "kiln run" in another process owns are left to it.
+   */
   recover(): void {
     const { store } = this.options;
     for (const stale of store.runs({ status: 'running', limit: 500 })) {
+      if (this.runsElsewhere(stale)) continue;
       store.updateRun(stale.id, {
         status: 'failed',
         message: 'Kiln stopped while this run was going.',
@@ -130,6 +192,8 @@ export class Runner extends EventEmitter {
       });
     }
     for (const queued of store.runs({ status: 'queued', limit: 500 }).reverse()) {
+      if (this.runsElsewhere(queued)) continue;
+      store.updateRun(queued.id, { owner: this.pid });
       this.queue.push(queued.id);
     }
     setImmediate(() => this.pump());
@@ -152,6 +216,7 @@ export class Runner extends EventEmitter {
       pipeline: input.pipeline,
       trigger: input.trigger,
       branch: input.branch ?? currentBranch(project.path),
+      owner: this.pid,
     });
     if (input.here) this.here.add(record.id);
     this.queue.push(record.id);
