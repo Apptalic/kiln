@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Builds started with `kiln run` show live in the page.** The floating bar, the sidebar and the run list show them as running while they run and as finished when they end, and the run's log streams as it is written. Before, the page only knew about builds the background Kiln started itself, so it said "Idle" during a `kiln run`.
+- Starting the background Kiln no longer marks a `kiln run` that is still going as failed. A `kiln run` whose process has gone is marked failed instead of staying "Running" for ever, and Ctrl+C in `kiln run` cancels the build.
+- The sidebar says when a running build started, instead of a time that read like a past run.
+
 ## 0.7.0
 
 - **A floating bar** of icons at the bottom of every page: what Kiln is doing (idle, or building, which opens the log), **Run** (on a project, a menu of its pipelines), **Add project** and **Check my Mac**. Hover or tab to any icon for a tooltip saying what it does.

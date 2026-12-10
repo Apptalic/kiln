@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { StringDecoder } from 'node:string_decoder';
 import { CONFIG_FILE, ConfigError, loadConfig } from './config.ts';
 import { blockedExplanation, nodeProgram, PRIVACY_SETTINGS_URL } from './privacy.ts';
 import { keystoreAliases, testAppStoreConnect, testGooglePlay } from './connect.ts';
@@ -18,6 +19,7 @@ import { detectProject } from './detect.ts';
 import { folderBytes, liveDoctorInput, runDoctor } from './doctor.ts';
 import { describeSecret, generateSetup } from './generate.ts';
 import type { SetupChoices } from './generate.ts';
+import { isDone } from './runner.ts';
 import type { LogEvent, Runner } from './runner.ts';
 import type { SecretStore } from './secrets.ts';
 import type { UpdateChecker } from './updates.ts';
@@ -205,14 +207,45 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
     });
     const sendEvent = (event: string, data: unknown) =>
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    let tail: NodeJS.Timeout | undefined;
+    let readMore = () => undefined as void;
     if (runId !== undefined) {
       const log = runner.logPath(runId);
-      if (existsSync(log)) sendEvent('log', { runId, text: readFileSync(log, 'utf8') });
       const current = store.run(runId);
+      // A "kiln run" in another process writes this log: follow the file.
+      if (current && current.owner !== runner.pid && !isDone(current.status)) {
+        let offset = 0;
+        const decoder = new StringDecoder('utf8');
+        readMore = () => {
+          if (!existsSync(log)) return;
+          const size = statSync(log).size;
+          if (size <= offset) return;
+          const buffer = Buffer.alloc(size - offset);
+          const fd = openSync(log, 'r');
+          try {
+            offset += readSync(fd, buffer, 0, buffer.length, offset);
+          } finally {
+            closeSync(fd);
+          }
+          const text = decoder.write(buffer);
+          if (text) sendEvent('log', { runId, text });
+        };
+        readMore();
+        tail = setInterval(readMore, 500);
+      } else if (existsSync(log)) {
+        sendEvent('log', { runId, text: readFileSync(log, 'utf8') });
+      }
       if (current) sendEvent('run', current);
     }
     const onRun = (run: RunRecord) => {
-      if (runId === undefined || run.id === runId) sendEvent('run', run);
+      if (runId === undefined || run.id === runId) {
+        if (tail && isDone(run.status)) {
+          readMore();
+          clearInterval(tail);
+          tail = undefined;
+        }
+        sendEvent('run', run);
+      }
     };
     const onLog = (event: LogEvent) => {
       if (event.runId === runId) sendEvent('log', event);
@@ -222,6 +255,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
     const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
     req.on('close', () => {
       clearInterval(ping);
+      clearInterval(tail);
       runner.off('run', onRun);
       runner.off('log', onLog);
     });
@@ -242,7 +276,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
           const recent = store.runs({ projectId: p.id, limit: 20 });
           return { ...p, lastRun: recent.find((r) => r.status === 'running') ?? recent[0] };
         }),
-        activeRunId: runner.activeRunId,
+        activeRunId: runner.busyRunId,
         secretsKind: secrets.kind,
         restartable: underLaunchd(),
       });
@@ -278,7 +312,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         return send(res, 200, { checks: await runDoctor(await liveDoctorInput(store, dirname(workspaces))) });
       }
       if (parts[1] === 'clear' && method === 'POST') {
-        if (runner.activeRunId !== undefined) {
+        if (runner.busyRunId !== undefined) {
           throw new HttpError(409, 'A build is running. Clear the build copies when it has finished.');
         }
         const freed = await folderBytes(workspaces);

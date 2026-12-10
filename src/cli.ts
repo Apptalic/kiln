@@ -164,6 +164,7 @@ async function start(args: string[]) {
   // Only the Kiln that holds the port may touch the queue: a second copy
   // starting up must not mark the first one's running build as stopped.
   runner.recover();
+  runner.follow();
   watcher.start();
   const url = `http://127.0.0.1:${port}/?token=${token}`;
   console.log(`Kiln is running at ${url}`);
@@ -232,6 +233,11 @@ async function runHere(args: string[]) {
   }
   runner.on('log', (event) => {
     if (event.runId === record.id) process.stdout.write(event.text);
+  });
+  // Ctrl+C stops the build and records it as cancelled; a second one quits.
+  process.once('SIGINT', () => {
+    runner.cancel(record.id);
+    process.once('SIGINT', () => process.exit(130));
   });
   const done = await new Promise<RunRecord>((resolve) => {
     runner.on('run', (run: RunRecord) => {

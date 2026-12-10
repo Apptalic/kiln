@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -191,4 +191,80 @@ test('a kiln.yml not pushed yet is taken from the project folder, and the log sa
   const log = readFileSync(runner.logPath(run.id), 'utf8');
   assert.match(log, /pushed yet/);
   assert.match(log, /has-fastfile/);
+});
+
+function livePid(): { pid: number; stop: () => void } {
+  const child = spawn('sleep', ['60'], { stdio: 'ignore' });
+  return { pid: child.pid!, stop: () => child.kill() };
+}
+
+async function deadPid(): Promise<number> {
+  const child = spawn('true', { stdio: 'ignore' });
+  await new Promise((resolve) => child.on('exit', resolve));
+  return child.pid!;
+}
+
+test('a build another Kiln process runs (kiln run) is reported live, start to finish', async () => {
+  const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: sleep 1\n');
+  const { home, store, runner: server } = setup();
+  const cliProcess = livePid();
+  const cli = new Runner({
+    store,
+    home,
+    secrets: { get: async () => undefined },
+    keepAwake: false,
+    notify: false,
+    pid: cliProcess.pid,
+  });
+  const project = store.addProject(repo, 'Demo');
+  const seen: RunRecord[] = [];
+  server.on('run', (run: RunRecord) => seen.push(run));
+  const stop = server.follow(50);
+  try {
+    const queued = cli.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'cli', here: true });
+    const done = finished(cli, queued.id);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(server.busyRunId, queued.id);
+    assert.ok(seen.some((r) => r.id === queued.id && r.status === 'running'));
+    assert.equal((await done).status, 'passed');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.ok(seen.some((r) => r.id === queued.id && r.status === 'passed'));
+    assert.equal(server.busyRunId, undefined);
+  } finally {
+    stop();
+    cliProcess.stop();
+  }
+});
+
+test('starting the server leaves a build another live process is running alone', async () => {
+  const { store, runner } = setup();
+  const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: "true"\n');
+  const project = store.addProject(repo, 'Demo');
+  const cliProcess = livePid();
+  try {
+    const live = store.createRun({ projectId: project.id, pipeline: 'build', trigger: 'cli', owner: cliProcess.pid });
+    store.updateRun(live.id, { status: 'running', startedAt: new Date().toISOString() });
+    const gone = store.createRun({ projectId: project.id, pipeline: 'build', trigger: 'cli', owner: await deadPid() });
+    store.updateRun(gone.id, { status: 'running', startedAt: new Date().toISOString() });
+    runner.recover();
+    assert.equal(store.run(live.id)?.status, 'running');
+    assert.equal(store.run(gone.id)?.status, 'failed');
+  } finally {
+    cliProcess.stop();
+  }
+});
+
+test('a build whose kiln run process died is marked failed, not left running', async () => {
+  const { store, runner } = setup();
+  const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: "true"\n');
+  const project = store.addProject(repo, 'Demo');
+  const orphan = store.createRun({ projectId: project.id, pipeline: 'build', trigger: 'cli', owner: await deadPid() });
+  store.updateRun(orphan.id, { status: 'running', startedAt: new Date().toISOString() });
+  const seen: RunRecord[] = [];
+  runner.on('run', (run: RunRecord) => seen.push(run));
+  runner.syncFromStore();
+  assert.equal(store.run(orphan.id)?.status, 'failed');
+  assert.match(store.run(orphan.id)?.message ?? '', /stopped before it finished/);
+  assert.ok(seen.some((r) => r.id === orphan.id && r.status === 'failed'));
+  assert.equal(runner.busyRunId, undefined);
 });
