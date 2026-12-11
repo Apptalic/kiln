@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Kiln cleans up after itself.** Each project keeps the logs and files of its latest 20 finished runs; older ones are deleted when a run ends and when Kiln starts, along with anything left from removed projects. Run history stays, and an old run's page says its log was cleared. Set `"keepRuns"` in `~/.kiln/settings.json` to keep more or fewer (#8).
+
 ## 0.7.1
 
 - **Builds started with `kiln run` show live in the page.** The floating bar, the sidebar and the run list show them as running while they run and as finished when they end, and the run's log streams as it is written. Before, the page only knew about builds the background Kiln started itself, so it said "Idle" during a `kiln run`.

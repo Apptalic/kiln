@@ -146,6 +146,7 @@ pipelines:
 - **One build at a time.** Others wait in the queue.
 - **Watching branches:** Kiln checks them every minute. A branch seen for the first time is only remembered, so adding a project doesn't start a build.
 - **Awake:** the Mac stays awake while a build runs.
+- **Tidy:** Kiln keeps the logs and files of each project's latest 20 finished runs and deletes older ones, so it doesn't fill your disk. Change the number with `"keepRuns"` in `~/.kiln/settings.json`. Check my Mac shows how much space Kiln uses.
 
 ## Commands
 

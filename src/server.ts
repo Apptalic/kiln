@@ -234,6 +234,8 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         tail = setInterval(readMore, 500);
       } else if (existsSync(log)) {
         sendEvent('log', { runId, text: readFileSync(log, 'utf8') });
+      } else if (current && isDone(current.status)) {
+        sendEvent('log', { runId, text: 'This run’s log was cleared to save space. Kiln keeps the logs and files of each project’s latest runs.\n' });
       }
       if (current) sendEvent('run', current);
     }

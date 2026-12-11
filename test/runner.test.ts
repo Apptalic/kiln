@@ -268,3 +268,70 @@ test('a build whose kiln run process died is marked failed, not left running', a
   assert.ok(seen.some((r) => r.id === orphan.id && r.status === 'failed'));
   assert.equal(runner.busyRunId, undefined);
 });
+
+function fakeFiles(runner: Runner, id: number) {
+  mkdirSync(join(runner.logPath(id), '..'), { recursive: true });
+  writeFileSync(runner.logPath(id), `log ${id}`);
+  mkdirSync(runner.artifactsDir(id), { recursive: true });
+  writeFileSync(join(runner.artifactsDir(id), 'app.ipa'), 'app');
+}
+
+test('old runs lose their logs and files, newest and unfinished runs keep them (#8)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'kiln-home-'));
+  const store = new Store(join(home, 'kiln.db'));
+  const runner = new Runner({ store, home, secrets: { get: async () => undefined }, keepAwake: false, notify: false, keepRuns: 2 });
+  const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: "true"\n');
+  const project = store.addProject(repo, 'Demo');
+  const ids: number[] = [];
+  for (const status of ['passed', 'running', 'failed', 'passed', 'passed'] as const) {
+    const run = store.createRun({ projectId: project.id, pipeline: 'build', trigger: 'manual', owner: process.pid });
+    store.updateRun(run.id, { status, artifacts: ['app.ipa'] });
+    fakeFiles(runner, run.id);
+    ids.push(run.id);
+  }
+  runner.prune();
+  const [oldest, running, older, newer, newest] = ids;
+  for (const id of [oldest, older]) {
+    assert.ok(!existsSync(runner.logPath(id)), `log of #${id} removed`);
+    assert.ok(!existsSync(runner.artifactsDir(id)), `files of #${id} removed`);
+    assert.deepEqual(store.run(id)?.artifacts, []);
+  }
+  for (const id of [running, newer, newest]) {
+    assert.ok(existsSync(runner.logPath(id)), `log of #${id} kept`);
+    assert.deepEqual(store.run(id)?.artifacts, ['app.ipa']);
+  }
+  assert.equal(store.runs({ projectId: project.id }).length, 5);
+});
+
+test('files of runs and projects that no longer exist are removed (#8)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'kiln-home-'));
+  const store = new Store(join(home, 'kiln.db'));
+  const runner = new Runner({ store, home, secrets: { get: async () => undefined }, keepAwake: false, notify: false });
+  const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: "true"\n');
+  const kept = store.addProject(repo, 'Demo');
+  mkdirSync(runner.workspaceDir(kept.id), { recursive: true });
+  mkdirSync(runner.workspaceDir(999), { recursive: true });
+  fakeFiles(runner, 4242);
+  writeFileSync(join(home, 'logs', 'kiln.out.log'), 'the background service log');
+  runner.prune();
+  assert.ok(existsSync(join(home, 'logs', 'kiln.out.log')));
+  assert.ok(!existsSync(runner.logPath(4242)));
+  assert.ok(!existsSync(runner.artifactsDir(4242)));
+  assert.ok(!existsSync(runner.workspaceDir(999)));
+  assert.ok(existsSync(runner.workspaceDir(kept.id)));
+});
+
+test('a finished run cleans up older ones (#8)', async () => {
+  const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: echo hi\n');
+  const home = mkdtempSync(join(tmpdir(), 'kiln-home-'));
+  const store = new Store(join(home, 'kiln.db'));
+  const runner = new Runner({ store, home, secrets: { get: async () => undefined }, keepAwake: false, notify: false, keepRuns: 1 });
+  const project = store.addProject(repo, 'Demo');
+  const first = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual', here: true }).id);
+  assert.ok(existsSync(runner.logPath(first.id)));
+  const second = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual', here: true });
+  await finished(runner, second.id);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.ok(!existsSync(runner.logPath(first.id)));
+  assert.ok(existsSync(runner.logPath(second.id)));
+});
