@@ -121,3 +121,68 @@ test('file secrets round-trip and stay private to the user', async () => {
   await secrets.remove(1, 'ASC_KEY_ID');
   assert.equal(await secrets.get(1, 'ASC_KEY_ID'), undefined);
 });
+
+const NIGHTLY = `pipelines:
+  nightly:
+    watch: main
+    schedule: "02:00"
+    steps:
+      - run: echo nightly
+`;
+
+function scheduled(now: () => Date, setup?: (store: Store, id: number) => void) {
+  const { store, project: p } = project(NIGHTLY);
+  setup?.(store, p.id);
+  const queued: { pipeline: string; trigger: string; branch?: string }[] = [];
+  const watcher = new Watcher({
+    store,
+    runner: { enqueue: (input) => (queued.push(input), {} as never), hasQueued: () => false },
+    lsRemote: async () => 'aaa',
+    originOf: async () => 'https://example.com/repo.git',
+    now,
+  });
+  return { store, watcher, queued, projectId: p.id };
+}
+
+test('a new schedule is only remembered, then runs once at each time (#16)', async () => {
+  let now = new Date(2026, 11, 10, 9, 0);
+  const { watcher, queued } = scheduled(() => now);
+  await watcher.tick();
+  assert.deepEqual(queued, []);
+  now = new Date(2026, 11, 11, 1, 59);
+  await watcher.tick();
+  assert.deepEqual(queued, []);
+  now = new Date(2026, 11, 11, 2, 0);
+  await watcher.tick();
+  now = new Date(2026, 11, 11, 2, 1);
+  await watcher.tick();
+  assert.deepEqual(queued, [{ projectId: queued[0]?.projectId, pipeline: 'nightly', trigger: 'schedule', branch: 'main' }]);
+});
+
+test('a run missed while the Mac slept runs on waking, unless it is over 12 hours late (#16)', async () => {
+  let now = new Date(2026, 11, 10, 9, 0);
+  const { watcher, queued } = scheduled(() => now);
+  await watcher.tick();
+  now = new Date(2026, 11, 11, 7, 30);
+  await watcher.tick();
+  assert.equal(queued.length, 1);
+  now = new Date(2026, 11, 12, 15, 0);
+  await watcher.tick();
+  assert.equal(queued.length, 1);
+});
+
+test('restarting Kiln does not run the same night twice (#16)', async () => {
+  const now = () => new Date(2026, 11, 11, 3, 0);
+  const first = scheduled(now, (store, id) => store.setLastScheduled(id, 'nightly', new Date(2026, 11, 10, 2, 0).toISOString()));
+  await first.watcher.tick();
+  assert.equal(first.queued.length, 1);
+  const again = new Watcher({
+    store: first.store,
+    runner: { enqueue: (input) => (first.queued.push(input), {} as never), hasQueued: () => false },
+    lsRemote: async () => 'aaa',
+    originOf: async () => 'https://example.com/repo.git',
+    now,
+  });
+  await again.tick();
+  assert.equal(first.queued.length, 1);
+});

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Scheduled builds.** Add `schedule: "02:00"` to a pipeline in kiln.yml to run it every night, or pick days: `"weekdays 02:00"`, `"mon,thu 18:30"`. A run missed while the Mac slept starts when it wakes, if it's under 12 hours late, and the run page says it was scheduled (#16).
+
 ## 0.7.1
 
 - **Builds started with `kiln run` show live in the page.** The floating bar, the sidebar and the run list show them as running while they run and as finished when they end, and the run's log streams as it is written. Before, the page only knew about builds the background Kiln started itself, so it said "Idle" during a `kiln run`.
