@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Build files are kept when a later step fails.** If the build made an `.ipa` or `.aab` and the upload failed or was cancelled, it's still there to download. Kiln only keeps files the run itself made, so a file left from an earlier build is never offered as this run's (#5).
+
 ## 0.7.1
 
 - **Builds started with `kiln run` show live in the page.** The floating bar, the sidebar and the run list show them as running while they run and as finished when they end, and the run's log streams as it is written. Before, the page only knew about builds the background Kiln started itself, so it said "Idle" during a `kiln run`.
