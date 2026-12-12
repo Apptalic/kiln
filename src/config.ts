@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { blockedByMacOS } from './privacy.ts';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { parseSchedule } from './schedule.ts';
+import type { Schedule } from './schedule.ts';
 
 export interface Step {
   name: string;
@@ -13,6 +15,8 @@ export interface Pipeline {
   title: string;
   /** A branch to build whenever it moves. */
   watch?: string;
+  /** Run by itself at these times, on the watch branch or the current one. */
+  schedule?: Schedule;
   timeoutMinutes: number;
   env: Record<string, string>;
   /** Names of secrets handed to the steps as environment variables. */
@@ -110,10 +114,19 @@ export function parseConfig(text: string): KilnConfig {
       if (!Number.isFinite(timeout) || timeout <= 0) {
         fail(`"timeout" in "${id}" should be a number of minutes.`);
       }
+      let schedule: Schedule | undefined;
+      if (spec.schedule !== undefined) {
+        try {
+          schedule = parseSchedule(String(spec.schedule));
+        } catch (error) {
+          fail(`"schedule" in "${id}": ${(error as Error).message}`);
+        }
+      }
       return {
         id,
         title: typeof spec.title === 'string' ? spec.title : id,
         watch: typeof spec.watch === 'string' ? spec.watch : undefined,
+        schedule,
         timeoutMinutes: timeout,
         env: Object.fromEntries(Object.entries(env).map(([k, v]) => [k, String(v)])),
         secrets,

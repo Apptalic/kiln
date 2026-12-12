@@ -3,7 +3,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export type RunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled';
-export type RunTrigger = 'manual' | 'watch' | 'cli';
+export type RunTrigger = 'manual' | 'watch' | 'cli' | 'schedule';
 
 export interface Project {
   id: number;
@@ -116,6 +116,12 @@ export class Store {
         name TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (project_id, name)
+      );
+      CREATE TABLE IF NOT EXISTS schedules (
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        pipeline TEXT NOT NULL,
+        last_slot TEXT NOT NULL,
+        PRIMARY KEY (project_id, pipeline)
       );
       CREATE TABLE IF NOT EXISTS heads (
         project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -246,6 +252,23 @@ export class Store {
       .prepare('SELECT sha FROM heads WHERE project_id = ? AND branch = ?')
       .get(projectId, branch) as Row | undefined;
     return row ? String(row.sha) : undefined;
+  }
+
+  /** The last scheduled time Kiln acted on for a pipeline, as an ISO string. */
+  lastScheduled(projectId: number, pipeline: string): string | undefined {
+    const row = this.db
+      .prepare('SELECT last_slot FROM schedules WHERE project_id = ? AND pipeline = ?')
+      .get(projectId, pipeline) as Row | undefined;
+    return row ? String(row.last_slot) : undefined;
+  }
+
+  setLastScheduled(projectId: number, pipeline: string, slot: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO schedules (project_id, pipeline, last_slot) VALUES (?, ?, ?)
+         ON CONFLICT (project_id, pipeline) DO UPDATE SET last_slot = excluded.last_slot`,
+      )
+      .run(projectId, pipeline, slot);
   }
 
   setHead(projectId: number, branch: string, sha: string): void {
