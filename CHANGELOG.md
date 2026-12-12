@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Build files are kept when a later step fails.** If the build made an `.ipa` or `.aab` and the upload failed or was cancelled, it's still there to download. Kiln only keeps files the run itself made, so a file left from an earlier build is never offered as this run's (#5).
 - **Scheduled builds.** Add `schedule: "02:00"` to a pipeline in kiln.yml to run it every night, or pick days: `"weekdays 02:00"`, `"mon,thu 18:30"`. A run missed while the Mac slept starts when it wakes, if it's under 12 hours late, and the run page says it was scheduled (#16).
 - **Kiln cleans up after itself.** Each project keeps the logs and files of its latest 20 finished runs; older ones are deleted when a run ends and when Kiln starts, along with anything left from removed projects. Run history stays, and an old run's page says its log was cleared. Set `"keepRuns"` in `~/.kiln/settings.json` to keep more or fewer (#8).
 

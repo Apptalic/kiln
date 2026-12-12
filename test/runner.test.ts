@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -121,6 +121,32 @@ test('a failing step stops the run and is named', async () => {
   assert.equal(run.status, 'failed');
   assert.equal(run.failedStep, 'Broken');
   assert.doesNotMatch(readFileSync(runner.logPath(run.id), 'utf8'), /should-not-run/);
+});
+
+test('files a run made are kept when a later step fails, but older ones are not (#5)', async () => {
+  const repo = makeRepo(`pipelines:
+  build:
+    steps:
+      - name: Make the app
+        run: mkdir -p out && echo app > out/app.ipa
+      - name: Upload
+        run: exit 1
+    artifacts:
+      - out/*.ipa
+      - old/*.ipa
+`);
+  mkdirSync(join(repo, 'old'));
+  writeFileSync(join(repo, 'old', 'stale.ipa'), 'from an earlier build');
+  utimesSync(join(repo, 'old', 'stale.ipa'), new Date('2020-01-01'), new Date('2020-01-01'));
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const queued = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual', here: true });
+  const run = await finished(runner, queued.id);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.failedStep, 'Upload');
+  assert.deepEqual(run.artifacts, ['app.ipa']);
+  assert.ok(existsSync(join(runner.artifactsDir(run.id), 'app.ipa')));
+  assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /Kept app\.ipa/);
 });
 
 test('a missing secret fails before anything runs, with the fix', async () => {

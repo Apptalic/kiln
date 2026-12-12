@@ -3,7 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createWriteStream, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import type { WriteStream } from 'node:fs';
-import { copyFile, glob, mkdir } from 'node:fs/promises';
+import { copyFile, glob, mkdir, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
@@ -416,6 +416,13 @@ export class Runner extends EventEmitter {
     };
 
     const deadline = Date.now() + pipeline.timeoutMinutes * 60_000;
+    // Only files this run wrote: the build copy keeps ignored folders like build/.
+    const since = Date.now() - 1000;
+    const keep = async () => {
+      const artifacts = await this.collect(cwd, pipeline, runId, since);
+      if (artifacts.length) write(`\nKept ${artifacts.join(', ')}\n`);
+      return artifacts;
+    };
     for (const step of pipeline.steps) {
       write(`\n▸ ${step.name}\n`);
       const started = Date.now();
@@ -423,7 +430,7 @@ export class Runner extends EventEmitter {
       const seconds = Math.round((Date.now() - started) / 1000);
       if (this.active?.cancelled) {
         write(`\n■ Cancelled during "${step.name}".\n`);
-        return this.finish(runId, 'cancelled', { message: `Cancelled during "${step.name}".` });
+        return this.finish(runId, 'cancelled', { message: `Cancelled during "${step.name}".`, artifacts: await keep() });
       }
       if (this.active?.timedOut) {
         return this.failWith(
@@ -431,23 +438,29 @@ export class Runner extends EventEmitter {
           write,
           `Stopped after ${pipeline.timeoutMinutes} minutes, the pipeline's time limit.`,
           step.name,
+          await keep(),
         );
       }
       if (code !== 0) {
-        return this.failWith(runId, write, `"${step.name}" failed (exit code ${code}).`, step.name);
+        return this.failWith(runId, write, `"${step.name}" failed (exit code ${code}).`, step.name, await keep());
       }
       write(`✓ ${step.name} (${seconds}s)\n`);
     }
 
-    const artifacts = await this.collect(cwd, pipeline, runId);
-    if (artifacts.length) write(`\nKept ${artifacts.join(', ')}\n`);
+    const artifacts = await keep();
     write('\n✓ Passed\n');
     return this.finish(runId, 'passed', { artifacts });
   }
 
-  private failWith(runId: number, write: (text: string) => void, message: string, failedStep?: string) {
+  private failWith(
+    runId: number,
+    write: (text: string) => void,
+    message: string,
+    failedStep?: string,
+    artifacts?: string[],
+  ) {
     write(`\n✗ ${message}\n`);
-    return this.finish(runId, 'failed', { message, failedStep });
+    return this.finish(runId, 'failed', { message, failedStep, ...(artifacts?.length ? { artifacts } : {}) });
   }
 
   private async git(cwd: string, args: string[]): Promise<string> {
@@ -525,15 +538,17 @@ export class Runner extends EventEmitter {
     });
   }
 
-  private async collect(cwd: string, pipeline: Pipeline, runId: number): Promise<string[]> {
+  private async collect(cwd: string, pipeline: Pipeline, runId: number, since: number): Promise<string[]> {
     if (pipeline.artifacts.length === 0) return [];
     const target = this.artifactsDir(runId);
-    await mkdir(target, { recursive: true });
     const kept: string[] = [];
     for (const pattern of pipeline.artifacts) {
       for await (const file of glob(pattern, { cwd })) {
+        const path = join(cwd, String(file));
+        if ((await stat(path)).mtimeMs < since) continue;
         const name = basename(String(file));
-        await copyFile(join(cwd, String(file)), join(target, name));
+        await mkdir(target, { recursive: true });
+        await copyFile(path, join(target, name));
         if (!kept.includes(name)) kept.push(name);
       }
     }
