@@ -68,7 +68,7 @@ before(async () => {
   const store = new Store(join(home, 'kiln.db'));
   const secrets = new FileSecrets(join(home, 'secrets.json'));
   const runner = new Runner({ store, home, secrets, keepAwake: false, notify: false });
-  const watcher = new Watcher({ store, runner, lsRemote: async () => undefined });
+  const watcher = new Watcher({ store, runner, heads: async () => new Map() });
   server = await startServer({ store, runner, watcher, secrets, token: TOKEN, port: 0, root });
   port = (server.address() as AddressInfo).port;
 });

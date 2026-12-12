@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Workflows in their own files.** Put each one in `.kiln/workflows/NAME.yml` with the branches that start it under `on: push`, so beta can go to TestFlight and main to the App Store from separate files. kiln.yml still works, and both can be used together.
+- **Several branches, and patterns.** `on: push: [main, "release/*"]`, or `watch: [beta, main]` in kiln.yml. A new branch matching a pattern builds when it appears. Kiln now asks the remote for all its branches in one go each minute.
+- **`kiln workflow new`** writes a workflow file, copying the steps of another with `--from`. **`kiln workflow list`** shows what starts each one.
+- The same workflow can wait in the queue for two branches at once, instead of the second being dropped.
+
 ## 0.8.0
 
 - **Build files are kept when a later step fails.** If the build made an `.ipa` or `.aab` and the upload failed or was cancelled, it's still there to download. Kiln only keeps files the run itself made, so a file left from an earlier build is never offered as this run's (#5).

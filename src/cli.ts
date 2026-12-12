@@ -5,7 +5,10 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONFIG_FILE, loadConfig, parseConfig } from './config.ts';
+import { createInterface } from 'node:readline/promises';
+import { CONFIG_FILE, hasConfig, loadConfig, readConfig, WORKFLOWS_DIR } from './config.ts';
+import { describeSchedule } from './schedule.ts';
+import { createWorkflow } from './workflows.ts';
 import { detectProject } from './detect.ts';
 import { liveDoctorInput, runDoctor } from './doctor.ts';
 import { generateSetup, secretsFor } from './generate.ts';
@@ -106,12 +109,12 @@ function projectHere(store: Store, args: string[]) {
   const path = resolve(flag(args, 'project') ?? process.cwd());
   const project = store.projectByPath(path);
   if (project) return project;
-  if (!existsSync(join(path, CONFIG_FILE))) {
-    fail(`No ${CONFIG_FILE} in ${path}. Run "kiln init" first.`);
+  if (!hasConfig(path)) {
+    fail(`No ${CONFIG_FILE} or ${WORKFLOWS_DIR} in ${path}. Run "kiln init" first.`);
   }
   let name: string | undefined;
   try {
-    name = parseConfig(readFileSync(join(path, CONFIG_FILE), 'utf8')).name;
+    name = readConfig(path).name;
   } catch {
     name = undefined;
   }
@@ -210,11 +213,57 @@ async function init(args: string[]) {
   } else if (setup.missingLanes.length) {
     console.log(`Kept your fastlane/Fastfile. It needs these lanes: ${setup.missingLanes.join(', ')}`);
   }
-  const config = parseConfig(setup.kilnYml);
-  const needs = secretsFor(config);
+  const needs = secretsFor(readConfig(path));
   if (needs.length) {
     console.log('\nNext, add the keys it needs (in Kiln under Secrets, or with kiln secret set NAME):');
     for (const need of needs) console.log(`  ${need.name.padEnd(26)} ${need.label}`);
+  }
+}
+
+async function workflow(args: string[]) {
+  const [action, ...rest] = args;
+  const path = resolve(flag(rest, 'project') ?? process.cwd());
+  if (action === 'list') {
+    if (!hasConfig(path)) fail(`No ${CONFIG_FILE} or ${WORKFLOWS_DIR} in ${path}. Run "kiln init" first.`);
+    let pipelines;
+    try {
+      pipelines = readConfig(path).pipelines;
+    } catch (error) {
+      fail((error as Error).message);
+    }
+    const width = Math.max(...pipelines.map((p) => p.id.length));
+    for (const p of pipelines) {
+      const when = [
+        p.branches.length ? `when ${p.branches.join(', ')} moves` : '',
+        p.schedule ? describeSchedule(p.schedule) : '',
+      ].filter(Boolean);
+      console.log(`${p.id.padEnd(width)}  ${when.length ? when.join('; ') : 'by hand'}  (${p.file})`);
+    }
+    return;
+  }
+  if (action !== 'new') fail('Use kiln workflow new or kiln workflow list.');
+  const ask = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : undefined;
+  const prompt = async (question: string) => (ask ? (await ask.question(question)).trim() : '');
+  try {
+    let id = rest[0] && !rest[0].startsWith('--') ? rest[0] : await prompt('Name (like ios-release): ');
+    let on = flag(rest, 'on') ?? (await prompt('Branches that start it (like main, or release/*): '));
+    let from = flag(rest, 'from');
+    if (from === undefined && ask && hasConfig(path)) {
+      const ids = readConfig(path).pipelines.map((p) => p.id);
+      from = (await prompt(`Copy the steps of (${ids.join(', ')}), or Return for blank: `)) || undefined;
+    }
+    id = id.trim();
+    on = on.trim();
+    if (!id) fail('Which name? For example: kiln workflow new ios-release --on main');
+    const branches = on.split(/[\s,]+/).filter(Boolean);
+    const file = createWorkflow(path, { id, branches, from, title: flag(rest, 'title') });
+    console.log(`Wrote ${file}. It builds when ${branches.join(' or ')} moves.`);
+    if (!from) console.log('Open it and replace the placeholder step with your build command.');
+    else console.log('It has the same steps as ' + from + '. Change the run command if this one should do something else.');
+  } catch (error) {
+    fail((error as Error).message);
+  } finally {
+    ask?.close();
   }
 }
 
@@ -378,6 +427,10 @@ const HELP = `Kiln: build, test and ship apps from your own Mac.
         [--watch BRANCH]         the branch whose changes build betas (default beta)
         [--flavor NAME]          which flavour to ship, for apps with flavours
   kiln add [path]              Add a project to Kiln
+  kiln workflow new [NAME]     Add a workflow in .kiln/workflows that builds when its branches move
+        [--on main,release/*]    the branches, or patterns, that start it
+        [--from ios-beta]        copy the steps of an existing workflow
+  kiln workflow list           Each workflow and what starts it
   kiln run PIPELINE            Run a pipeline now and print the log
         [--branch NAME]          a branch other than the current one
         [--here]                 build this folder as it is, uncommitted changes and all
@@ -408,6 +461,10 @@ switch (command) {
     console.log(`Added ${project.name} (${project.path}).`);
     break;
   }
+  case 'workflow':
+  case 'workflows':
+    await workflow(rest);
+    break;
   case 'run':
     await runHere(rest);
     break;

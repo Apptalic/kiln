@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
-import { CONFIG_FILE, ConfigError, loadConfig } from './config.ts';
+import { CONFIG_FILE, ConfigError, hasConfig, loadConfig } from './config.ts';
 import { blockedExplanation, nodeProgram, PRIVACY_SETTINGS_URL } from './privacy.ts';
 import { keystoreAliases, testAppStoreConnect, testGooglePlay } from './connect.ts';
 import { listBranches } from './branches.ts';
@@ -162,6 +162,8 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         id: p.id,
         title: p.title,
         watch: p.watch,
+        branches: p.branches,
+        file: p.file,
         schedule: p.schedule && describeSchedule(p.schedule),
         steps: p.steps.map((s) => s.name),
         secrets: p.secrets,
@@ -370,7 +372,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       return send(res, 200, {
         ...(await detectProject(path)),
         path,
-        hasConfig: existsSync(join(path, CONFIG_FILE)),
+        hasConfig: hasConfig(path),
         added: store.projectByPath(path)?.id,
       });
     }
