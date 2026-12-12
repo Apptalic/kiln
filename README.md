@@ -124,6 +124,7 @@ pipelines:
   ios-beta:
     title: iOS beta (TestFlight)
     watch: beta            # build whenever beta moves; leave out to run by hand
+    schedule: "weekdays 02:00"  # also run at set times; leave out for none
     timeout: 90            # minutes
     env:
       LANG: en_US.UTF-8
@@ -138,6 +139,7 @@ pipelines:
 - **Steps** are shell commands, run in order. A step that fails stops the run.
 - **Secrets** are given to the steps as environment variables, under the same names.
 - **Artifacts** are files kept after a successful run, downloadable from the run page.
+- **Schedule** runs a pipeline by itself at a time on your Mac's clock: `"02:00"` every day, or with days first, like `"weekdays 02:00"`, `"weekends 9:00"` or `"mon,thu 18:30"`. It builds the `watch` branch, or the project's current branch. A new schedule waits for its next time. If the Mac was asleep at that time, the run starts when it wakes, unless it's over 12 hours late.
 
 ## How builds run
 

@@ -16,6 +16,7 @@ import { cloneRepo, listGithubRepos } from './github-repos.ts';
 import type { RepoListing } from './github-repos.ts';
 import type { BranchList } from './branches.ts';
 import { detectProject } from './detect.ts';
+import { describeSchedule } from './schedule.ts';
 import { folderBytes, liveDoctorInput, runDoctor } from './doctor.ts';
 import { describeSecret, generateSetup } from './generate.ts';
 import type { SetupChoices } from './generate.ts';
@@ -161,6 +162,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         id: p.id,
         title: p.title,
         watch: p.watch,
+        schedule: p.schedule && describeSchedule(p.schedule),
         steps: p.steps.map((s) => s.name),
         secrets: p.secrets,
         timeoutMinutes: p.timeoutMinutes,
