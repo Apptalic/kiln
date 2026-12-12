@@ -41,7 +41,7 @@ function icon(name, size = 18) {
   return svg;
 }
 
-const TRIGGER = { manual: 'by hand', watch: 'branch moved', cli: 'from terminal' };
+const TRIGGER = { manual: 'by hand', watch: 'branch moved', cli: 'from terminal', schedule: 'scheduled' };
 
 let state = { projects: [] };
 let runStream;
@@ -412,7 +412,8 @@ function pipelineCard(project, pipeline, branches, loadingBranches = false) {
       'div',
       { class: 'meta' },
       `${pipeline.steps.length} ${pipeline.steps.length === 1 ? 'step' : 'steps'}`,
-      pipeline.watch ? ` · builds when ${pipeline.watch} moves` : ' · by hand',
+      pipeline.watch ? ` · builds when ${pipeline.watch} moves` : pipeline.schedule ? '' : ' · by hand',
+      pipeline.schedule ? ` · runs ${pipeline.schedule}` : '',
     ),
     missing.length
       ? h('a', { class: 'missing', href: `#/p/${project.id}/secrets` }, `Needs ${missing.join(', ')}`)
