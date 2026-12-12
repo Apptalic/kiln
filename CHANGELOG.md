@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Scheduled builds.** Add `schedule: "02:00"` to a pipeline in kiln.yml to run it every night, or pick days: `"weekdays 02:00"`, `"mon,thu 18:30"`. A run missed while the Mac slept starts when it wakes, if it's under 12 hours late, and the run page says it was scheduled (#16).
+- **Kiln cleans up after itself.** Each project keeps the logs and files of its latest 20 finished runs; older ones are deleted when a run ends and when Kiln starts, along with anything left from removed projects. Run history stays, and an old run's page says its log was cleared. Set `"keepRuns"` in `~/.kiln/settings.json` to keep more or fewer (#8).
 
 ## 0.7.1
 

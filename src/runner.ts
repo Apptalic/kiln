@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { createWriteStream, existsSync, readFileSync } from 'node:fs';
+import { createWriteStream, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import type { WriteStream } from 'node:fs';
 import { copyFile, glob, mkdir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -31,6 +31,8 @@ export interface RunnerOptions {
   onFinish?: (run: RunRecord, project: Project) => Promise<void> | void;
   /** This process's id, recorded on the runs it starts. Defaults to process.pid. */
   pid?: number;
+  /** How many finished runs per project keep their log and files. Defaults to 20. */
+  keepRuns?: number;
 }
 
 export interface EnqueueInput {
@@ -162,6 +164,48 @@ export class Runner extends EventEmitter {
     this.primed = true;
   }
 
+  /**
+   * Deletes the logs and files of finished runs beyond the newest keepRuns
+   * per project, and anything left from runs or projects that are gone.
+   * Run history stays; running and queued builds are never touched.
+   */
+  prune(): void {
+    const { store, home } = this.options;
+    const keep = this.options.keepRuns ?? 20;
+    const runIds = new Set<number>();
+    const projectIds = new Set<number>();
+    for (const project of store.projects()) {
+      projectIds.add(project.id);
+      let finished = 0;
+      for (const run of store.runs({ projectId: project.id, limit: 1_000_000 })) {
+        runIds.add(run.id);
+        if (!isDone(run.status) || ++finished <= keep) continue;
+        rmSync(this.logPath(run.id), { force: true });
+        rmSync(this.artifactsDir(run.id), { recursive: true, force: true });
+        if (run.artifacts.length) store.updateRun(run.id, { artifacts: [] });
+      }
+    }
+    const leftovers = (folder: string, keepName: (name: string) => boolean) => {
+      const dir = join(home, folder);
+      if (!existsSync(dir)) return;
+      for (const name of readdirSync(dir)) {
+        if (!keepName(name)) rmSync(join(dir, name), { recursive: true, force: true });
+      }
+    };
+    const ownedBy = (ids: Set<number>, id: string) => !/^\d+$/.test(id) || ids.has(Number(id)) || Number(id) === this.active?.runId;
+    leftovers('logs', (name) => ownedBy(runIds, name.replace(/\.log$/, '')));
+    leftovers('artifacts', (name) => ownedBy(runIds, name));
+    leftovers('workspaces', (name) => !/^\d+$/.test(name) || projectIds.has(Number(name)));
+  }
+
+  private pruneQuietly(): void {
+    try {
+      this.prune();
+    } catch {
+      // Cleaning up must never fail a build or stop Kiln starting.
+    }
+  }
+
   /** Keeps syncing from the store. Returns a function that stops it. */
   follow(intervalMs = 1000): () => void {
     this.syncFromStore();
@@ -196,6 +240,7 @@ export class Runner extends EventEmitter {
       store.updateRun(queued.id, { owner: this.pid });
       this.queue.push(queued.id);
     }
+    this.pruneQuietly();
     setImmediate(() => this.pump());
   }
 
@@ -309,6 +354,7 @@ export class Runner extends EventEmitter {
     } catch {
       // A status post failing must not fail the build.
     }
+    this.pruneQuietly();
   }
 
   private async build(

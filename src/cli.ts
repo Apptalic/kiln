@@ -26,6 +26,8 @@ const LAUNCH_AGENT = join(homedir(), 'Library', 'LaunchAgents', 'dev.kiln-ci.pli
 interface Settings {
   token: string;
   port: number;
+  /** How many finished runs per project keep their log and files. */
+  keepRuns?: number;
 }
 
 function settings(): Settings {
@@ -77,10 +79,12 @@ function services() {
   const namespace =
     HOME === resolve(join(homedir(), '.kiln')) ? '' : createHash('sha256').update(HOME).digest('hex').slice(0, 10);
   const secrets = createSecretStore(join(HOME, 'secrets.json'), namespace);
+  const keepRuns = Number(settings().keepRuns);
   const runner = new Runner({
     store,
     home: HOME,
     secrets,
+    keepRuns: Number.isInteger(keepRuns) && keepRuns > 0 ? keepRuns : undefined,
     onFinish: async (run, project) => {
       const token = await secrets.get(project.id, 'GITHUB_TOKEN');
       if (!token || !run.commit) return;
