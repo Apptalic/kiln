@@ -332,7 +332,7 @@ function renderDock() {
     onProject
       ? tip(
           h('button', { type: 'button', class: 'dock-button run', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => runMenu(e.currentTarget) }, icon('play')),
-          `Run a pipeline for ${currentProject.name}`,
+          `Run a workflow for ${currentProject.name}`,
         )
       : null,
     link('#/add', 'plus', 'Add project: from this Mac or from GitHub', route === '#/add'),
@@ -399,8 +399,7 @@ function loadingSelect(label) {
   );
 }
 
-function pipelineCard(project, pipeline, branches, loadingBranches = false) {
-  const missing = pipeline.secrets.filter((name) => !project.secrets.find((s) => s.name === name)?.set);
+function runForm(project, pipeline, branches, loadingBranches = false) {
   const label = `Branch to build for ${pipeline.title}`;
   const branch = branches?.branches.length
     ? branchSelect(branches, { preferred: pipeline.watch, label })
@@ -409,46 +408,299 @@ function pipelineCard(project, pipeline, branches, loadingBranches = false) {
       : h('input', { placeholder: pipeline.watch ?? 'current branch', 'aria-label': label, spellcheck: 'false' });
   const button = h('button', { class: 'primary', type: 'submit', disabled: loadingBranches && !branches }, icon('play', 16), 'Run');
   return h(
-    'article',
-    { class: 'pipeline' },
-    h('h3', {}, pipeline.title),
-    h(
-      'div',
-      { class: 'meta' },
-      `${pipeline.steps.length} ${pipeline.steps.length === 1 ? 'step' : 'steps'}`,
-      pipeline.branches?.length ? ` · builds when ${listOr(pipeline.branches)} moves` : pipeline.schedule ? '' : ' · by hand',
-      pipeline.schedule ? ` · runs ${pipeline.schedule}` : '',
-    ),
-    missing.length
-      ? h('a', { class: 'missing', href: `#/p/${project.id}/secrets` }, `Needs ${missing.join(', ')}`)
-      : null,
-    h(
-      'form',
-      {
-        class: 'run-form',
-        onsubmit: async (event) => {
-          event.preventDefault();
-          button.disabled = true;
-          try {
-            const run = await api(`/projects/${project.id}/runs`, {
-              method: 'POST',
-              body: { pipeline: pipeline.id, branch: branch.value || pipeline.watch },
-            });
-            location.hash = `#/run/${run.id}`;
-          } catch (e) {
-            toast(e.message);
-            button.disabled = false;
-          }
-        },
+    'form',
+    {
+      class: 'run-form',
+      onsubmit: async (event) => {
+        event.preventDefault();
+        button.disabled = true;
+        try {
+          const run = await api(`/projects/${project.id}/runs`, {
+            method: 'POST',
+            body: { pipeline: pipeline.id, branch: branch.value || pipeline.watch },
+          });
+          location.hash = `#/run/${run.id}`;
+        } catch (e) {
+          toast(e.message);
+          button.disabled = false;
+        }
       },
-      branch,
-      button,
-    ),
+    },
+    branch,
+    button,
   );
 }
 
+function triggerText(pipeline) {
+  const parts = [];
+  if (pipeline.branches?.length) parts.push(`when ${listOr(pipeline.branches)} moves`);
+  if (pipeline.schedule) parts.push(pipeline.schedule);
+  return parts.length ? `Runs ${parts.join(', and ')}` : 'Runs by hand';
+}
+
+function missingSecrets(project, pipeline) {
+  const missing = pipeline.secrets.filter((name) => !project.secrets.find((s) => s.name === name)?.set);
+  return missing.length ? h('a', { class: 'missing', href: `#/p/${project.id}/secrets` }, `Needs ${missing.join(', ')}`) : null;
+}
+
+const workflowHref = (project, pipeline, rest = '') => `#/p/${project.id}/w/${encodeURIComponent(pipeline.id)}${rest}`;
+
+function pipelineCard(project, pipeline, branches, loadingBranches = false) {
+  return h(
+    'article',
+    { class: 'pipeline' },
+    h('h3', {}, h('a', { href: workflowHref(project, pipeline) }, pipeline.title)),
+    h(
+      'div',
+      { class: 'meta' },
+      `${pipeline.steps.length} ${pipeline.steps.length === 1 ? 'step' : 'steps'} · ${triggerText(pipeline).replace(/^Runs /, '')}`,
+    ),
+    missingSecrets(project, pipeline),
+    runForm(project, pipeline, branches, loadingBranches),
+  );
+}
+
+function workflowRail(project, selected) {
+  const link = (href, title, sub, current) =>
+    h('a', { href, class: 'rail-item', 'aria-current': current ? 'page' : false }, h('span', { class: 'rail-title' }, title), sub ? h('span', { class: 'rail-sub' }, sub) : null);
+  const option = (value, label) => h('option', { value, selected: value === (selected ?? '*') }, label);
+  const picker = h(
+    'select',
+    {
+      'aria-label': 'Workflow',
+      onchange: (event) => {
+        const value = event.currentTarget.value;
+        location.hash = value === '*' ? `#/p/${project.id}` : value === '' ? `#/p/${project.id}/new` : `#/p/${project.id}/w/${encodeURIComponent(value)}`;
+      },
+    },
+    option('*', 'All workflows'),
+    project.pipelines.map((p) => option(p.id, p.title)),
+    option('', 'New workflow…'),
+  );
+  return h(
+    'nav',
+    { class: 'workflow-rail', 'aria-label': 'Workflows' },
+    h('label', { class: 'stacked workflow-picker' }, h('span', { class: 'label' }, 'Workflow'), picker),
+    h('p', { class: 'eyebrow' }, 'Workflows'),
+    link(`#/p/${project.id}`, 'All workflows', `${project.pipelines.length} in this project`, selected === undefined),
+    project.pipelines.map((p) =>
+      link(workflowHref(project, p), p.title, p.branches?.length ? p.branches.join(', ') : p.schedule ?? 'by hand', selected === p.id),
+    ),
+    h('a', { href: `#/p/${project.id}/new`, class: 'button rail-new', 'aria-current': selected === '' ? 'page' : false }, icon('plus', 16), 'New workflow'),
+  );
+}
+
+function workflowView(project, pipeline, branches, loadingBranches) {
+  const runs = project.runs.filter((run) => run.pipeline === pipeline.id);
+  const deleteButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'danger',
+      onclick: async () => {
+        if (!confirm(`Delete ${pipeline.title}? It is removed from ${pipeline.file} in your project folder. Its past runs stay in Kiln.`)) return;
+        deleteButton.disabled = true;
+        deleteButton.textContent = 'Deleting…';
+        try {
+          await api(`/projects/${project.id}/workflows/${encodeURIComponent(pipeline.id)}`, { method: 'DELETE' });
+          toast(`Deleted ${pipeline.title} from ${pipeline.file}.`);
+          location.hash = `#/p/${project.id}`;
+        } catch (e) {
+          toast(e.message);
+          deleteButton.disabled = false;
+          deleteButton.textContent = 'Delete';
+        }
+      },
+    },
+    'Delete',
+  );
+  return h(
+    'div',
+    { class: 'workflow' },
+    h(
+      'div',
+      { class: 'workflow-head' },
+      h('div', {}, h('h2', {}, pipeline.title), h('p', { class: 'meta' }, triggerText(pipeline))),
+      h(
+        'div',
+        { class: 'actions-row tight' },
+        h('a', { class: 'button', href: workflowHref(project, pipeline, '/edit') }, 'Edit'),
+        h('a', { class: 'button', href: `#/p/${project.id}/new/${encodeURIComponent(pipeline.id)}` }, icon('copy', 16), 'Duplicate'),
+        deleteButton,
+      ),
+    ),
+    missingSecrets(project, pipeline),
+    h('div', { class: 'workflow-run panel' }, h('p', { class: 'label' }, 'Run it now on'), runForm(project, pipeline, branches, loadingBranches)),
+    h('h3', {}, 'Steps'),
+    h(
+      'ol',
+      { class: 'step-list' },
+      pipeline.steps.map((step) => h('li', {}, h('div', { class: 'step-name' }, step.name), h('pre', { class: 'step-run' }, step.run))),
+    ),
+    h(
+      'dl',
+      { class: 'facts' },
+      h('dt', {}, 'Files kept'),
+      h('dd', {}, pipeline.artifacts.length ? pipeline.artifacts.map((a) => h('code', {}, a)) : 'None'),
+      h('dt', {}, 'Secrets'),
+      h('dd', {}, pipeline.secrets.length ? pipeline.secrets.map((a) => h('code', {}, a)) : 'None'),
+      h('dt', {}, 'Time limit'),
+      h('dd', {}, `${pipeline.timeoutMinutes} minutes`),
+      h('dt', {}, 'Defined in'),
+      h('dd', {}, h('code', {}, pipeline.file)),
+    ),
+    h('h3', {}, 'Runs'),
+    runsTable(runs),
+  );
+}
+
+function slug(text) {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+}
+
+function workflowForm(project, { pipeline, from }) {
+  const editing = Boolean(pipeline);
+  const source = pipeline ?? from;
+  const field = (labelText, control, help) =>
+    h('label', { class: 'stacked field' }, h('span', { class: 'label' }, labelText), control, help ? h('span', { class: 'help' }, help) : null);
+  const title = h('input', { value: editing ? source.title : from ? `${from.title} copy` : '', required: true, autocomplete: 'off' });
+  const id = h('input', { value: from ? `${from.id}-copy` : '', class: 'mono', spellcheck: 'false', autocomplete: 'off', pattern: '[A-Za-z0-9][A-Za-z0-9_-]*', required: true });
+  let idTouched = Boolean(from);
+  id.addEventListener('input', () => (idTouched = true));
+  title.addEventListener('input', () => {
+    if (!editing && !idTouched) id.value = slug(title.value);
+  });
+  const branchesInput = h('input', {
+    value: editing ? source.branches.join(', ') : '',
+    class: 'mono',
+    spellcheck: 'false',
+    autocomplete: 'off',
+    placeholder: 'main',
+  });
+  const schedule = h('input', { value: editing ? source.scheduleText ?? '' : '', class: 'mono', spellcheck: 'false', autocomplete: 'off', placeholder: 'weekdays 02:00' });
+  const timeout = h('input', { type: 'number', min: '1', value: String(source?.timeoutMinutes ?? 60), required: true, class: 'narrow' });
+  const artifacts = h('textarea', { spellcheck: 'false', rows: '3' });
+  artifacts.value = (source?.artifacts ?? []).join('\n');
+  const secretsInput = h('input', { value: (source?.secrets ?? []).join(', '), class: 'mono', spellcheck: 'false', autocomplete: 'off', placeholder: 'ASC_KEY_ID, ASC_ISSUER_ID' });
+
+  const stepList = h('ol', { class: 'step-editor' });
+  const stepRows = [];
+  const renumber = () => {
+    fill(stepList, stepRows.map((row) => row.el));
+    stepRows.forEach((row, index) => {
+      row.legend.textContent = `Step ${index + 1}`;
+      row.up.disabled = index === 0;
+      row.down.disabled = index === stepRows.length - 1;
+      row.remove.disabled = stepRows.length === 1;
+    });
+  };
+  const addStep = (step = { name: '', run: '' }, focus = false) => {
+    const name = h('input', { value: step.name, autocomplete: 'off', placeholder: 'Build and upload' });
+    const run = h('textarea', { spellcheck: 'false', rows: '2', required: true, placeholder: 'scripts/release.sh ios' });
+    run.value = step.run;
+    const legend = h('span', { class: 'label' });
+    const row = { name, run, legend };
+    const move = (by) => {
+      const index = stepRows.indexOf(row);
+      stepRows.splice(index, 1);
+      stepRows.splice(index + by, 0, row);
+      renumber();
+    };
+    row.up = h('button', { type: 'button', class: 'quiet', 'aria-label': 'Move step up', title: 'Move up', onclick: () => move(-1) }, '↑');
+    row.down = h('button', { type: 'button', class: 'quiet', 'aria-label': 'Move step down', title: 'Move down', onclick: () => move(1) }, '↓');
+    row.remove = h(
+      'button',
+      {
+        type: 'button',
+        class: 'quiet',
+        onclick: () => {
+          stepRows.splice(stepRows.indexOf(row), 1);
+          renumber();
+        },
+      },
+      'Remove',
+    );
+    row.el = h(
+      'li',
+      { class: 'step-row' },
+      h('div', { class: 'step-row-head' }, legend, h('div', { class: 'step-row-tools' }, row.up, row.down, row.remove)),
+      field('Name', name),
+      field('Command', run),
+    );
+    stepRows.push(row);
+    renumber();
+    if (focus) name.focus();
+  };
+  for (const step of source?.steps ?? [{ name: 'Build', run: '' }]) addStep(step);
+
+  const list = (text) => text.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean);
+  const save = h('button', { class: 'primary', type: 'submit' }, editing ? 'Save changes' : 'Create workflow');
+  const back = editing ? workflowHref(project, pipeline) : from ? workflowHref(project, from) : `#/p/${project.id}`;
+  const form = h(
+    'form',
+    {
+      class: 'workflow-form',
+      onsubmit: async (event) => {
+        event.preventDefault();
+        save.disabled = true;
+        const label = save.textContent;
+        save.textContent = 'Saving…';
+        const spec = {
+          title: title.value.trim(),
+          branches: list(branchesInput.value),
+          schedule: schedule.value.trim(),
+          timeout: Number(timeout.value),
+          steps: stepRows.map((row) => ({ name: row.name.value.trim(), run: row.run.value })),
+          artifacts: list(artifacts.value),
+          secrets: list(secretsInput.value),
+        };
+        try {
+          const result = editing
+            ? await api(`/projects/${project.id}/workflows/${encodeURIComponent(pipeline.id)}`, { method: 'PUT', body: { spec } })
+            : await api(`/projects/${project.id}/workflows`, { method: 'POST', body: { id: id.value.trim(), from: from?.id, spec } });
+          toast(`Saved to ${result.file} in your project folder. Commit and push it to keep it.`);
+          location.hash = `#/p/${project.id}/w/${encodeURIComponent(editing ? pipeline.id : id.value.trim())}`;
+        } catch (e) {
+          toast(e.message);
+          save.disabled = false;
+          save.textContent = label;
+        }
+      },
+    },
+    h('h2', {}, editing ? `Edit ${pipeline.title}` : from ? `Duplicate ${from.title}` : 'New workflow'),
+    editing
+      ? h('p', { class: 'meta' }, 'Saved to ', h('code', {}, pipeline.file), ' in your project folder.')
+      : h('p', { class: 'meta' }, 'Saved as its own file in ', h('code', {}, '.kiln/workflows'), ' in your project folder.'),
+    h(
+      'div',
+      { class: 'form-grid' },
+      field('Name', title),
+      editing ? null : field('ID', id, 'Letters, numbers, - and _. It names the file.'),
+      field('Starts when these branches move', branchesInput, 'Separate with commas. release/* matches any branch under release/. Leave empty to run it only by hand.'),
+      field('Schedule', schedule, 'Optional. Like 02:00, weekdays 02:00 or mon,thu 18:30, on this Mac’s clock.'),
+      field('Time limit, in minutes', timeout),
+    ),
+    h('h3', {}, 'Steps'),
+    h('p', { class: 'meta' }, 'Shell commands, run in order in a clean copy of the branch. A step that fails stops the run.'),
+    stepList,
+    h('button', { type: 'button', onclick: () => addStep(undefined, true) }, icon('plus', 16), 'Add step'),
+    h(
+      'div',
+      { class: 'form-grid' },
+      field('Files to keep', artifacts, 'One per line, relative to the project, like build/ios/ipa/*.ipa.'),
+      field('Secrets it needs', secretsInput, h('span', {}, 'Separate with commas. Add their values under ', h('a', { href: `#/p/${project.id}/secrets` }, 'Secrets'), '.')),
+    ),
+    h('div', { class: 'actions-row' }, save, h('a', { class: 'button', href: back }, 'Cancel')),
+  );
+  return form;
+}
+
 function runsTable(runs) {
-  if (runs.length === 0) return h('div', { class: 'empty' }, 'No runs yet. Press Run on a pipeline to start one.');
+  if (runs.length === 0) return h('div', { class: 'empty' }, 'No runs yet. Press Run on a workflow to start one.');
   return h(
     'table',
     {},
@@ -1279,7 +1531,7 @@ function loadBranches(id, { refresh = false } = {}) {
     .finally(() => branchLoads.delete(id));
 }
 
-async function projectView(id, tab) {
+async function projectView(id, tab, workflowId, mode) {
   // The page never waits for the remote: it shows at once, with the last
   // branch list if there is one, or a "Loading branches…" drop-down if not.
   const project = await api(`/projects/${id}`);
@@ -1301,55 +1553,78 @@ async function projectView(id, tab) {
             `Watching ${watch.branches.join(', ')}${watch.checkedAt ? ` · checked ${ago(watch.checkedAt)}` : ''}`,
           )
         : null;
+  const branchHeader = h(
+    'div',
+    { class: 'section-head' },
+    h('h2', {}, 'All workflows'),
+    loadingBranches
+      ? h('div', { class: 'branch-source', role: 'status' }, 'Loading branches…')
+      : branches
+        ? h(
+            'div',
+            { class: 'branch-source' },
+            branches.hasRemote
+              ? `Branches from ${branches.remoteName} and this Mac · checked ${ago(branches.checkedAt)}`
+              : 'Branches on this Mac',
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'link-button',
+                onclick: (event) => {
+                  event.currentTarget.disabled = true;
+                  event.currentTarget.textContent = 'Refreshing…';
+                  loadBranches(project.id, { refresh: true });
+                },
+              },
+              'Refresh',
+            ),
+          )
+        : null,
+  );
   let body;
   if (tab === 'secrets') body = secretsView(project);
   else if (tab === 'settings') body = settingsView(project);
   else {
+    const problem = project.blocked ? privacyCard(project.blocked.explanation) : project.error ? h('div', { class: 'note bad' }, project.error) : null;
+    let content;
+    let selected;
+    if (tab === 'w') {
+      const pipeline = project.pipelines.find((p) => p.id === workflowId);
+      selected = workflowId;
+      content = !pipeline
+        ? h('div', { class: 'note bad' }, `There is no workflow called “${workflowId}” in this project any more.`)
+        : mode === 'edit'
+          ? workflowForm(project, { pipeline })
+          : workflowView(project, pipeline, branches, loadingBranches);
+    } else if (tab === 'new') {
+      selected = '';
+      const from = workflowId ? project.pipelines.find((p) => p.id === workflowId) : undefined;
+      content = workflowForm(project, { from });
+    } else {
+      content = h(
+        'div',
+        {},
+        project.pipelines.length
+          ? [
+              branchHeader,
+              branches?.remoteError ? h('div', { class: 'note warn' }, branches.remoteError) : null,
+              h('div', { class: 'pipelines' }, project.pipelines.map((p) => pipelineCard(project, p, branches, loadingBranches))),
+            ]
+          : null,
+        h('h2', {}, 'Runs'),
+        runsTable(project.runs),
+      );
+    }
     body = h(
       'div',
       {},
-      project.blocked ? privacyCard(project.blocked.explanation) : project.error ? h('div', { class: 'note bad' }, project.error) : null,
-      project.pipelines.length
-        ? [
-            h(
-              'div',
-              { class: 'section-head' },
-              h('h2', {}, 'Pipelines'),
-              loadingBranches
-                ? h('div', { class: 'branch-source', role: 'status' }, 'Loading branches…')
-                : branches
-                ? h(
-                    'div',
-                    { class: 'branch-source' },
-                    branches.hasRemote
-                      ? `Branches from ${branches.remoteName} and this Mac · checked ${ago(branches.checkedAt)}`
-                      : 'Branches on this Mac',
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        class: 'link-button',
-                        onclick: (event) => {
-                          event.currentTarget.disabled = true;
-                          event.currentTarget.textContent = 'Refreshing…';
-                          loadBranches(project.id, { refresh: true });
-                        },
-                      },
-                      'Refresh',
-                    ),
-                  )
-                : null,
-            ),
-            branches?.remoteError ? h('div', { class: 'note warn' }, branches.remoteError) : null,
-            h('div', { class: 'pipelines' }, project.pipelines.map((p) => pipelineCard(project, p, branches, loadingBranches))),
-          ]
-        : null,
-      h('h2', {}, 'Runs'),
-      runsTable(project.runs),
+      problem,
+      project.pipelines.length ? h('div', { class: 'workflow-layout' }, workflowRail(project, selected), h('div', { class: 'workflow-main' }, content)) : content,
     );
   }
   const tabLink = (key, label, glyph) =>
-    h('a', { href: key ? `${base}/${key}` : base, 'aria-current': (tab ?? '') === (key ?? '') ? 'page' : false }, icon(glyph, 16), label);
+    h('a', { href: key ? `${base}/${key}` : base, 'aria-current': (tab === 'w' || tab === 'new' ? '' : tab ?? '') === (key ?? '') ? 'page' : false }, icon(glyph, 16), label);
   return h(
     'section',
     {},
@@ -1360,7 +1635,7 @@ async function projectView(id, tab) {
     ),
     !project.exists ? h('div', { class: 'note bad' }, 'This folder no longer exists.') : null,
     watchNote,
-    h('nav', { class: 'tabs', 'aria-label': 'Project' }, tabLink(undefined, 'Runs', 'list'), tabLink('secrets', 'Secrets', 'key'), tabLink('settings', 'Settings', 'gear')),
+    h('nav', { class: 'tabs', 'aria-label': 'Project' }, tabLink(undefined, 'Workflows', 'list'), tabLink('secrets', 'Secrets', 'key'), tabLink('settings', 'Settings', 'gear')),
     body,
   );
 }
@@ -1596,13 +1871,14 @@ async function route(quiet = false) {
     runStream?.close();
     runStream = undefined;
   }
+  if (quiet && /^#\/p\/\d+\/(new|w\/[^/]+\/edit)/.test(hash)) return;
   let view;
   try {
-    const project = hash.match(/^#\/p\/(\d+)(?:\/(\w+))?$/);
+    const project = hash.match(/^#\/p\/(\d+)(?:\/(\w+)(?:\/([^/]+)(?:\/(edit))?)?)?$/);
     const run = hash.match(/^#\/run\/(\d+)$/);
     if (hash === '#/add') view = addProjectView();
     else if (hash === '#/doctor') view = doctorView();
-    else if (project) view = await projectView(Number(project[1]), project[2]);
+    else if (project) view = await projectView(Number(project[1]), project[2], project[3] && decodeURIComponent(project[3]), project[4]);
     else if (run) {
       if (quiet) return;
       view = await runView(Number(run[1]));

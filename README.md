@@ -163,7 +163,8 @@ artifacts:
 
 - **Patterns:** `*` matches within one part of a branch name, so `release/*` is `release/1.4` but not `release/1.4/fix`. `**` crosses parts.
 - **A new branch** that matches a pattern Kiln was already watching builds straight away. Branches that already matched when you added the pattern wait until they next move.
-- **Make one** with `kiln workflow new ios-release --on main --from ios-beta`. That copies the steps of ios-beta, which you then change. Leave out `--from` for a blank one, and leave out everything to be asked. Quote patterns in the terminal: `--on 'main,release/*'`.
+- **In the page**, each project lists its workflows on the left. Pick one to see what starts it, its steps, the files it keeps and its runs, and to **Edit**, **Duplicate** or **Delete** it. Duplicate is the quick way to make a production workflow from a beta one: give it a name, set its branches to `main` and change its steps. Edits are saved where the workflow is defined, comments and all; new workflows get their own file.
+- **Or in the terminal** with `kiln workflow new ios-release --on main --from ios-beta`. That copies the steps of ios-beta, which you then change. Leave out `--from` for a blank one, and leave out everything to be asked. Quote patterns in the terminal: `--on 'main,release/*'`.
 - **Not pushed yet?** A workflow file that's in your project folder but not yet on the branch being built is used from the folder, and the log says so.
 - kiln.yml can then hold just `name:`, or other pipelines. An id used in both is an error.
 
