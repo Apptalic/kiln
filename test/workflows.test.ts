@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -146,4 +146,113 @@ pipelines:
   assert.throws(() => createWorkflow(dir, { id: 'ios-release', branches: ['x'] }), /already exists/);
   assert.throws(() => createWorkflow(dir, { id: 'x', branches: ['x'], from: 'nope' }), /no workflow "nope"/);
   assert.throws(() => createWorkflow(dir, { id: 'y', branches: [] }), /at least one branch/);
+});
+
+const SOMA = `# Beta builds with Kiln, on this Mac.
+name: Soma
+
+pipelines:
+  checks:
+    title: Checks
+    steps:
+      - name: Analyze and test
+        run: scripts/beta.sh checks
+
+  # The iOS one.
+  ios-beta:
+    title: iOS beta (TestFlight)
+    watch: beta
+    timeout: 120
+    env:
+      LANG: en_US.UTF-8
+    steps:
+      - name: Ship
+        run: scripts/beta.sh ios
+    artifacts:
+      - build/ios/ipa/*.ipa
+`;
+
+const RELEASE_SPEC = {
+  title: 'iOS production (App Store)',
+  branches: ['main', 'release/*'],
+  schedule: '',
+  timeout: 150,
+  steps: [
+    { name: 'Build', run: 'scripts/release.sh ios build' },
+    { name: 'Upload', run: 'scripts/release.sh ios upload' },
+  ],
+  artifacts: ['build/ios/ipa/*.ipa'],
+  secrets: ['ASC_KEY_ID'],
+};
+
+test('editing a workflow in kiln.yml keeps its comments, env and the others', async () => {
+  const { saveWorkflow } = await import('../src/workflows.ts');
+  const dir = folder({ 'kiln.yml': SOMA });
+  const file = saveWorkflow(dir, 'ios-beta', { ...RELEASE_SPEC, title: 'iOS beta', branches: ['beta', 'beta/*'], schedule: 'weekdays 02:00' });
+  assert.equal(file, 'kiln.yml');
+  const text = readFileSync(join(dir, 'kiln.yml'), 'utf8');
+  assert.match(text, /# Beta builds with Kiln, on this Mac\./);
+  assert.match(text, /# The iOS one\./);
+  const config = readConfig(dir);
+  const ios = config.pipelines.find((p) => p.id === 'ios-beta')!;
+  assert.equal(ios.title, 'iOS beta');
+  assert.deepEqual(ios.branches, ['beta', 'beta/*']);
+  assert.equal(ios.scheduleText, 'weekdays 02:00');
+  assert.equal(ios.timeoutMinutes, 150);
+  assert.deepEqual(ios.steps.map((s) => s.run), ['scripts/release.sh ios build', 'scripts/release.sh ios upload']);
+  assert.deepEqual(ios.secrets, ['ASC_KEY_ID']);
+  assert.deepEqual(ios.env, { LANG: 'en_US.UTF-8' });
+  assert.equal(config.pipelines.find((p) => p.id === 'checks')!.steps[0].run, 'scripts/beta.sh checks');
+});
+
+test('a workflow can be set to run by hand only', async () => {
+  const { saveWorkflow } = await import('../src/workflows.ts');
+  const dir = folder({ 'kiln.yml': SOMA });
+  saveWorkflow(dir, 'ios-beta', { ...RELEASE_SPEC, branches: [], artifacts: [], secrets: [] });
+  const ios = readConfig(dir).pipelines.find((p) => p.id === 'ios-beta')!;
+  assert.deepEqual(ios.branches, []);
+  assert.deepEqual(ios.artifacts, []);
+  assert.doesNotMatch(readFileSync(join(dir, 'kiln.yml'), 'utf8'), /watch:/);
+});
+
+test('a duplicate gets its own file and keeps the original’s env', async () => {
+  const { addWorkflow, saveWorkflow } = await import('../src/workflows.ts');
+  const dir = folder({ 'kiln.yml': SOMA });
+  const file = addWorkflow(dir, 'ios-release', RELEASE_SPEC, 'ios-beta');
+  assert.equal(file, '.kiln/workflows/ios-release.yml');
+  const text = readFileSync(join(dir, file), 'utf8');
+  assert.match(text, /push: \[ main, release\/\* \]|push:\n\s+- main/);
+  const release = readConfig(dir).pipelines.find((p) => p.id === 'ios-release')!;
+  assert.deepEqual(release.branches, ['main', 'release/*']);
+  assert.deepEqual(release.env, { LANG: 'en_US.UTF-8' });
+  assert.equal(release.scheduleText, undefined);
+  saveWorkflow(dir, 'ios-release', { ...RELEASE_SPEC, schedule: '03:00', branches: ['main'] });
+  const again = readConfig(dir).pipelines.find((p) => p.id === 'ios-release')!;
+  assert.deepEqual(again.branches, ['main']);
+  assert.equal(again.scheduleText, '03:00');
+  assert.match(readFileSync(join(dir, file), 'utf8'), /^# A Kiln workflow/);
+});
+
+test('saving refuses what would break the config, and writes nothing', async () => {
+  const { addWorkflow, saveWorkflow } = await import('../src/workflows.ts');
+  const dir = folder({ 'kiln.yml': SOMA });
+  assert.throws(() => saveWorkflow(dir, 'ios-beta', { ...RELEASE_SPEC, steps: [] }), /no steps/);
+  assert.throws(() => saveWorkflow(dir, 'ios-beta', { ...RELEASE_SPEC, schedule: '2am' }), /schedule/);
+  assert.throws(() => saveWorkflow(dir, 'ios-beta', { ...RELEASE_SPEC, branches: ['main branch'] }), /not a branch name/);
+  assert.throws(() => saveWorkflow(dir, 'nope', RELEASE_SPEC), /no workflow "nope"/);
+  assert.throws(() => addWorkflow(dir, 'checks', RELEASE_SPEC), /already a workflow/);
+  assert.throws(() => addWorkflow(dir, 'Bad id!', RELEASE_SPEC), /letters, numbers/);
+  assert.equal(readFileSync(join(dir, 'kiln.yml'), 'utf8'), SOMA);
+});
+
+test('deleting removes the workflow from wherever it lives, but not the last one', async () => {
+  const { addWorkflow, deleteWorkflow } = await import('../src/workflows.ts');
+  const dir = folder({ 'kiln.yml': SOMA });
+  addWorkflow(dir, 'ios-release', RELEASE_SPEC);
+  deleteWorkflow(dir, 'ios-release');
+  assert.ok(!existsSync(join(dir, '.kiln/workflows/ios-release.yml')));
+  deleteWorkflow(dir, 'checks');
+  assert.deepEqual(readConfig(dir).pipelines.map((p) => p.id), ['ios-beta']);
+  assert.match(readFileSync(join(dir, 'kiln.yml'), 'utf8'), /# The iOS one\./);
+  assert.throws(() => deleteWorkflow(dir, 'ios-beta'), /at least one workflow/);
 });

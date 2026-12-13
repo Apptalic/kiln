@@ -217,3 +217,39 @@ test('a build kiln run is doing in another process shows as the running build, w
     cliProcess.kill();
   }
 });
+
+test('workflows can be duplicated, edited and deleted from the page', async () => {
+  const spec = {
+    title: 'Production',
+    branches: ['main'],
+    schedule: '',
+    timeout: 45,
+    steps: [{ name: 'Ship', run: 'echo ship' }],
+    artifacts: [],
+    secrets: ['API_KEY'],
+  };
+  const path = `/api/projects/${projectId}/workflows`;
+  assert.equal((await call(path, { method: 'POST', body: { id: 'production', spec } })).status, 403);
+  const created = await call(path, { method: 'POST', kiln: true, body: { id: 'production', from: 'build', spec } });
+  assert.equal(created.status, 201);
+  assert.equal(JSON.parse(created.body).file, '.kiln/workflows/production.yml');
+  let detail = JSON.parse((await call(`/api/projects/${projectId}`)).body);
+  const production = detail.pipelines.find((p: { id: string }) => p.id === 'production');
+  assert.deepEqual(production.branches, ['main']);
+  assert.deepEqual(production.steps, [{ name: 'Ship', run: 'echo ship' }]);
+  assert.equal(production.file, '.kiln/workflows/production.yml');
+
+  const bad = await call(`${path}/production`, { method: 'PUT', kiln: true, body: { spec: { ...spec, schedule: 'someday' } } });
+  assert.equal(bad.status, 400);
+  assert.match(JSON.parse(bad.body).error, /schedule/);
+  const saved = await call(`${path}/production`, { method: 'PUT', kiln: true, body: { spec: { ...spec, branches: ['main', 'hotfix/*'] } } });
+  assert.equal(saved.status, 200);
+  detail = JSON.parse((await call(`/api/projects/${projectId}`)).body);
+  assert.deepEqual(detail.pipelines.find((p: { id: string }) => p.id === 'production').branches, ['main', 'hotfix/*']);
+
+  assert.equal((await call(`${path}/production`, { method: 'DELETE', kiln: true })).status, 200);
+  detail = JSON.parse((await call(`/api/projects/${projectId}`)).body);
+  assert.deepEqual(detail.pipelines.map((p: { id: string }) => p.id), ['build']);
+  const last = await call(`${path}/build`, { method: 'DELETE', kiln: true });
+  assert.equal(last.status, 400);
+});

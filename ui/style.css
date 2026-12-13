@@ -1528,3 +1528,284 @@ button.dock-button {
     transition: none;
   }
 }
+
+/* ---- Workflows --------------------------------------------------------- */
+
+.workflow-layout {
+  display: grid;
+  grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
+  gap: 28px;
+  margin-top: 20px;
+  align-items: start;
+}
+
+.workflow-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: sticky;
+  top: 16px;
+}
+
+.workflow-rail .eyebrow {
+  margin: 0 0 6px;
+}
+
+.rail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 12px;
+  border-left: 2px solid transparent;
+  text-decoration: none;
+  color: var(--ink);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.rail-item:hover {
+  background: var(--sunken);
+}
+
+.rail-item[aria-current='page'] {
+  border-left-color: var(--accent);
+  background: var(--panel);
+}
+
+.rail-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.rail-sub {
+  font: 12px/1.35 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.rail-new {
+  margin-top: 10px;
+  justify-content: center;
+}
+
+.workflow-main > div > .section-head h2,
+.workflow-main > .workflow-form > h2,
+.workflow-head h2 {
+  margin-top: 0;
+}
+
+.pipeline h3 a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.pipeline h3 a:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+}
+
+.workflow-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.workflow-head h2,
+.workflow-form > h2 {
+  font: 600 24px/1.2 var(--display);
+  text-transform: none;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+
+.workflow-head .actions-row {
+  margin-top: 0;
+}
+
+.meta {
+  color: var(--muted);
+  font-size: 14px;
+  margin: 0;
+}
+
+.workflow-run {
+  padding: 14px 16px;
+  margin-top: 18px;
+}
+
+.workflow-run .label,
+.field .label,
+.step-row-head .label {
+  font-weight: 600;
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+
+.workflow h3,
+.workflow-form h3 {
+  font: 600 16px/1.3 var(--display);
+  margin: 28px 0 10px;
+}
+
+.step-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.step-list li {
+  counter-increment: step;
+  padding: 12px 16px 12px 48px;
+  position: relative;
+}
+
+.step-list li + li {
+  border-top: 1px solid var(--line);
+}
+
+.step-list li::before {
+  content: counter(step);
+  position: absolute;
+  left: 16px;
+  top: 12px;
+  font: 600 13px/1.4 var(--mono);
+  color: var(--muted);
+}
+
+.step-name {
+  font-weight: 600;
+}
+
+.step-run {
+  margin: 6px 0 0;
+  font: 13px/1.45 var(--mono);
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 20px;
+  margin: 24px 0 0;
+  font-size: 14px;
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.facts dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.facts code,
+.meta code {
+  font: 13px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.workflow-form .form-grid {
+  display: grid;
+  gap: 16px;
+  margin-top: 20px;
+  max-width: 640px;
+}
+
+.field .help {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.field .label {
+  margin: 0;
+}
+
+input.mono {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+input.narrow {
+  max-width: 120px;
+}
+
+.step-editor {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  max-width: 640px;
+}
+
+.step-row {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.step-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.step-row-head .label {
+  margin: 0;
+}
+
+.step-row-tools {
+  display: flex;
+  gap: 4px;
+}
+
+.step-row-tools button {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+}
+
+.step-row textarea {
+  min-height: 56px;
+}
+
+@media (max-width: 1000px) {
+  .workflow-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  .workflow-rail {
+    position: static;
+  }
+
+  .workflow-rail > :not(.workflow-picker) {
+    display: none;
+  }
+}
+
+@media (min-width: 1001px) {
+  .workflow-rail .workflow-picker {
+    display: none;
+  }
+}
+
+.workflow-picker .label {
+  font-weight: 600;
+  font-size: 13px;
+}

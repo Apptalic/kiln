@@ -21,6 +21,8 @@ export interface Pipeline {
   file: string;
   /** Run by itself at these times, on the watch branch or the current one. */
   schedule?: Schedule;
+  /** The schedule as written, like "weekdays 02:00". */
+  scheduleText?: string;
   timeoutMinutes: number;
   env: Record<string, string>;
   /** Names of secrets handed to the steps as environment variables. */
@@ -159,6 +161,7 @@ function parsePipeline(id: string, value: unknown, file: string): Pipeline {
     watch: branches.find((b) => !isPattern(b)),
     file,
     schedule,
+    scheduleText: schedule ? String(rawSchedule).trim() : undefined,
     timeoutMinutes: timeout,
     env: Object.fromEntries(Object.entries(env).map(([k, v]) => [k, String(v)])),
     secrets,

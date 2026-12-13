@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Workflows in the page.** Each project lists its workflows on the left (a drop-down on narrow screens), with All workflows for the overview. A workflow's page shows what starts it, a Run button, its steps, the files it keeps, its secrets and its own runs.
+- **Edit, Duplicate and Delete a workflow from the page.** Duplicate opens a copy to rename and point at other branches, such as main for production, and saves it as its own file in `.kiln/workflows`. Edits are written where the workflow lives, keeping the file's comments, and the branch watch picks the change up straight away.
+- The Runs tab is now called Workflows.
+
 ## 0.9.0
 
 - **Workflows in their own files.** Put each one in `.kiln/workflows/NAME.yml` with the branches that start it under `on: push`, so beta can go to TestFlight and main to the App Store from separate files. kiln.yml still works, and both can be used together.

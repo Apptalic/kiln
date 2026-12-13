@@ -9,6 +9,8 @@ import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { CONFIG_FILE, ConfigError, hasConfig, loadConfig } from './config.ts';
+import { addWorkflow, deleteWorkflow, saveWorkflow } from './workflows.ts';
+import type { WorkflowSpec } from './workflows.ts';
 import { blockedExplanation, nodeProgram, PRIVACY_SETTINGS_URL } from './privacy.ts';
 import { keystoreAliases, testAppStoreConnect, testGooglePlay } from './connect.ts';
 import { listBranches } from './branches.ts';
@@ -49,6 +51,27 @@ const TYPES: Record<string, string> = {
 };
 const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/;
 const MAX_BODY = 1024 * 1024;
+
+function readSpec(value: unknown): WorkflowSpec {
+  const spec = (value ?? {}) as Record<string, unknown>;
+  const strings = (list: unknown) => (Array.isArray(list) ? list.map((item) => String(item)) : []);
+  const timeout = Number(spec.timeout);
+  if (typeof spec.title !== 'string' || !spec.title.trim()) throw new HttpError(400, 'Give the workflow a name.');
+  if (!Number.isFinite(timeout) || timeout <= 0) throw new HttpError(400, 'The time limit should be a number of minutes.');
+  const steps = Array.isArray(spec.steps) ? spec.steps : [];
+  return {
+    title: spec.title,
+    branches: strings(spec.branches),
+    schedule: typeof spec.schedule === 'string' ? spec.schedule : '',
+    timeout,
+    steps: steps.map((raw) => {
+      const step = (raw ?? {}) as Record<string, unknown>;
+      return { name: String(step.name ?? ''), run: String(step.run ?? '') };
+    }),
+    artifacts: strings(spec.artifacts),
+    secrets: strings(spec.secrets),
+  };
+}
 
 class HttpError extends Error {
   readonly status: number;
@@ -165,7 +188,9 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         branches: p.branches,
         file: p.file,
         schedule: p.schedule && describeSchedule(p.schedule),
-        steps: p.steps.map((s) => s.name),
+        scheduleText: p.scheduleText,
+        steps: p.steps,
+        artifacts: p.artifacts,
         secrets: p.secrets,
         timeoutMinutes: p.timeoutMinutes,
       }));
@@ -444,6 +469,34 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
           return send(res, 201, run);
         } catch (error) {
           throw new HttpError(400, (error as Error).message);
+        }
+      }
+      if (parts[2] === 'workflows') {
+        const project = store.project(id);
+        if (!project) throw new HttpError(404, 'No such project.');
+        try {
+          if (parts.length === 3 && method === 'POST') {
+            const body = await readJson(req);
+            const from = typeof body.from === 'string' && body.from ? body.from : undefined;
+            const file = addWorkflow(project.path, String(body.id ?? '').trim(), readSpec(body.spec), from);
+            void watcher.tick();
+            return send(res, 201, { file });
+          }
+          const workflow = decodeURIComponent(parts[3] ?? '');
+          if (parts.length === 4 && method === 'PUT') {
+            const body = await readJson(req);
+            const file = saveWorkflow(project.path, workflow, readSpec(body.spec));
+            void watcher.tick();
+            return send(res, 200, { file });
+          }
+          if (parts.length === 4 && method === 'DELETE') {
+            const file = deleteWorkflow(project.path, workflow);
+            void watcher.tick();
+            return send(res, 200, { file });
+          }
+        } catch (error) {
+          if (error instanceof ConfigError) throw new HttpError(400, error.message);
+          throw error;
         }
       }
       if (parts[2] === 'branches' && method === 'GET') {
