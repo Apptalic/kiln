@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Pick a workflow from a drop-down.** The Workflow button at the top of a project opens a list of its workflows, with what starts each one, and New workflow at the end. A project opens on its first workflow; the side list and the All workflows overview are gone.
+
 ## 0.10.0
 
 - **Workflows in the page.** Each project lists its workflows on the left (a drop-down on narrow screens), with All workflows for the overview. A workflow's page shows what starts it, a Run button, its steps, the files it keeps, its secrets and its own runs.

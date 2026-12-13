@@ -445,52 +445,100 @@ function missingSecrets(project, pipeline) {
 
 const workflowHref = (project, pipeline, rest = '') => `#/p/${project.id}/w/${encodeURIComponent(pipeline.id)}${rest}`;
 
-function pipelineCard(project, pipeline, branches, loadingBranches = false) {
-  return h(
-    'article',
-    { class: 'pipeline' },
-    h('h3', {}, h('a', { href: workflowHref(project, pipeline) }, pipeline.title)),
-    h(
-      'div',
-      { class: 'meta' },
-      `${pipeline.steps.length} ${pipeline.steps.length === 1 ? 'step' : 'steps'} · ${triggerText(pipeline).replace(/^Runs /, '')}`,
-    ),
-    missingSecrets(project, pipeline),
-    runForm(project, pipeline, branches, loadingBranches),
-  );
+let workflowMenu;
+
+function closeWorkflowMenu(focusButton = false) {
+  if (!workflowMenu) return;
+  const { menu, button } = workflowMenu;
+  menu.remove();
+  button.setAttribute('aria-expanded', 'false');
+  workflowMenu = undefined;
+  if (focusButton) button.focus();
 }
 
-function workflowRail(project, selected) {
-  const link = (href, title, sub, current) =>
-    h('a', { href, class: 'rail-item', 'aria-current': current ? 'page' : false }, h('span', { class: 'rail-title' }, title), sub ? h('span', { class: 'rail-sub' }, sub) : null);
-  const option = (value, label) => h('option', { value, selected: value === (selected ?? '*') }, label);
-  const picker = h(
-    'select',
-    {
-      'aria-label': 'Workflow',
-      onchange: (event) => {
-        const value = event.currentTarget.value;
-        location.hash = value === '*' ? `#/p/${project.id}` : value === '' ? `#/p/${project.id}/new` : `#/p/${project.id}/w/${encodeURIComponent(value)}`;
-      },
-    },
-    option('*', 'All workflows'),
-    project.pipelines.map((p) => option(p.id, p.title)),
-    option('', 'New workflow…'),
+function workflowSwitch(project, selected) {
+  const current = project.pipelines.find((p) => p.id === selected);
+  const button = h(
+    'button',
+    { type: 'button', class: 'workflow-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+    h('span', { class: 'workflow-button-label' }, 'Workflow'),
+    h('span', { class: 'workflow-button-title' }, current ? current.title : 'New workflow'),
+    h('span', { class: 'chevron', 'aria-hidden': 'true' }, '▾'),
   );
+  const wrap = h('div', { class: 'workflow-switch' }, button);
+  const go = (hash) => {
+    closeWorkflowMenu();
+    location.hash = hash;
+  };
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (workflowMenu) return closeWorkflowMenu();
+    const item = (label, sub, hash, isCurrent, glyph) =>
+      h(
+        'button',
+        { type: 'button', role: 'menuitem', class: 'workflow-item', 'aria-current': isCurrent ? 'true' : false, onclick: () => go(hash) },
+        h('span', { class: 'workflow-item-mark', 'aria-hidden': 'true' }, glyph ?? (isCurrent ? '✓' : '')),
+        h('span', { class: 'workflow-item-text' }, h('span', { class: 'workflow-item-title' }, label), sub ? h('span', { class: 'sub' }, sub) : null),
+      );
+    const menu = h(
+      'div',
+      { class: 'workflow-menu', role: 'menu', 'aria-label': 'Workflows' },
+      project.pipelines.map((p) =>
+        item(p.title, p.branches?.length ? `runs when ${p.branches.join(', ')} moves` : p.schedule ? `runs ${p.schedule}` : 'runs by hand', workflowHref(project, p), p.id === selected),
+      ),
+      h('div', { class: 'workflow-menu-rule', role: 'separator' }),
+      item('New workflow', null, `#/p/${project.id}/new`, false, '+'),
+    );
+    menu.addEventListener('keydown', (event) => {
+      const items = [...menu.querySelectorAll('[role="menuitem"]')];
+      const index = items.indexOf(document.activeElement);
+      if (event.key === 'ArrowDown') items[(index + 1) % items.length].focus();
+      else if (event.key === 'ArrowUp') items[(index - 1 + items.length) % items.length].focus();
+      else if (event.key === 'Home') items[0].focus();
+      else if (event.key === 'End') items.at(-1).focus();
+      else return;
+      event.preventDefault();
+    });
+    wrap.append(menu);
+    button.setAttribute('aria-expanded', 'true');
+    workflowMenu = { menu, button };
+    (menu.querySelector('[aria-current="true"]') ?? menu.querySelector('button')).focus();
+  });
+  return wrap;
+}
+
+document.addEventListener('click', (event) => {
+  if (workflowMenu && !workflowMenu.menu.contains(event.target)) closeWorkflowMenu();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && workflowMenu) closeWorkflowMenu(true);
+});
+
+function branchSource(project, branches, loadingBranches) {
+  if (loadingBranches) return h('div', { class: 'branch-source', role: 'status' }, 'Loading branches…');
+  if (!branches) return null;
   return h(
-    'nav',
-    { class: 'workflow-rail', 'aria-label': 'Workflows' },
-    h('label', { class: 'stacked workflow-picker' }, h('span', { class: 'label' }, 'Workflow'), picker),
-    h('p', { class: 'eyebrow' }, 'Workflows'),
-    link(`#/p/${project.id}`, 'All workflows', `${project.pipelines.length} in this project`, selected === undefined),
-    project.pipelines.map((p) =>
-      link(workflowHref(project, p), p.title, p.branches?.length ? p.branches.join(', ') : p.schedule ?? 'by hand', selected === p.id),
+    'div',
+    { class: 'branch-source' },
+    branches.hasRemote ? `Branches from ${branches.remoteName} and this Mac · checked ${ago(branches.checkedAt)}` : 'Branches on this Mac',
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'link-button',
+        onclick: (event) => {
+          event.currentTarget.disabled = true;
+          event.currentTarget.textContent = 'Refreshing…';
+          loadBranches(project.id, { refresh: true });
+        },
+      },
+      'Refresh',
     ),
-    h('a', { href: `#/p/${project.id}/new`, class: 'button rail-new', 'aria-current': selected === '' ? 'page' : false }, icon('plus', 16), 'New workflow'),
   );
 }
 
 function workflowView(project, pipeline, branches, loadingBranches) {
+  workflowMenu = undefined;
   const runs = project.runs.filter((run) => run.pipeline === pipeline.id);
   const deleteButton = h(
     'button',
@@ -520,7 +568,7 @@ function workflowView(project, pipeline, branches, loadingBranches) {
     h(
       'div',
       { class: 'workflow-head' },
-      h('div', {}, h('h2', {}, pipeline.title), h('p', { class: 'meta' }, triggerText(pipeline))),
+      h('p', { class: 'meta trigger' }, triggerText(pipeline)),
       h(
         'div',
         { class: 'actions-row tight' },
@@ -530,7 +578,13 @@ function workflowView(project, pipeline, branches, loadingBranches) {
       ),
     ),
     missingSecrets(project, pipeline),
-    h('div', { class: 'workflow-run panel' }, h('p', { class: 'label' }, 'Run it now on'), runForm(project, pipeline, branches, loadingBranches)),
+    h(
+      'div',
+      { class: 'workflow-run panel' },
+      h('div', { class: 'section-head' }, h('p', { class: 'label' }, 'Run it now on'), branchSource(project, branches, loadingBranches)),
+      branches?.remoteError ? h('div', { class: 'note warn' }, branches.remoteError) : null,
+      runForm(project, pipeline, branches, loadingBranches),
+    ),
     h('h3', {}, 'Steps'),
     h(
       'ol',
@@ -1553,40 +1607,16 @@ async function projectView(id, tab, workflowId, mode) {
             `Watching ${watch.branches.join(', ')}${watch.checkedAt ? ` · checked ${ago(watch.checkedAt)}` : ''}`,
           )
         : null;
-  const branchHeader = h(
-    'div',
-    { class: 'section-head' },
-    h('h2', {}, 'All workflows'),
-    loadingBranches
-      ? h('div', { class: 'branch-source', role: 'status' }, 'Loading branches…')
-      : branches
-        ? h(
-            'div',
-            { class: 'branch-source' },
-            branches.hasRemote
-              ? `Branches from ${branches.remoteName} and this Mac · checked ${ago(branches.checkedAt)}`
-              : 'Branches on this Mac',
-            h(
-              'button',
-              {
-                type: 'button',
-                class: 'link-button',
-                onclick: (event) => {
-                  event.currentTarget.disabled = true;
-                  event.currentTarget.textContent = 'Refreshing…';
-                  loadBranches(project.id, { refresh: true });
-                },
-              },
-              'Refresh',
-            ),
-          )
-        : null,
-  );
   let body;
   if (tab === 'secrets') body = secretsView(project);
   else if (tab === 'settings') body = settingsView(project);
   else {
     const problem = project.blocked ? privacyCard(project.blocked.explanation) : project.error ? h('div', { class: 'note bad' }, project.error) : null;
+    if (tab === undefined && project.pipelines.length) {
+      tab = 'w';
+      workflowId = project.pipelines[0].id;
+      history.replaceState(null, '', `#/p/${project.id}/w/${encodeURIComponent(workflowId)}`);
+    }
     let content;
     let selected;
     if (tab === 'w') {
@@ -1602,26 +1632,9 @@ async function projectView(id, tab, workflowId, mode) {
       const from = workflowId ? project.pipelines.find((p) => p.id === workflowId) : undefined;
       content = workflowForm(project, { from });
     } else {
-      content = h(
-        'div',
-        {},
-        project.pipelines.length
-          ? [
-              branchHeader,
-              branches?.remoteError ? h('div', { class: 'note warn' }, branches.remoteError) : null,
-              h('div', { class: 'pipelines' }, project.pipelines.map((p) => pipelineCard(project, p, branches, loadingBranches))),
-            ]
-          : null,
-        h('h2', {}, 'Runs'),
-        runsTable(project.runs),
-      );
+      content = h('div', {}, h('h2', {}, 'Runs'), runsTable(project.runs));
     }
-    body = h(
-      'div',
-      {},
-      problem,
-      project.pipelines.length ? h('div', { class: 'workflow-layout' }, workflowRail(project, selected), h('div', { class: 'workflow-main' }, content)) : content,
-    );
+    body = h('div', {}, problem, project.pipelines.length ? workflowSwitch(project, selected) : null, h('div', { class: 'workflow-main' }, content));
   }
   const tabLink = (key, label, glyph) =>
     h('a', { href: key ? `${base}/${key}` : base, 'aria-current': (tab === 'w' || tab === 'new' ? '' : tab ?? '') === (key ?? '') ? 'page' : false }, icon(glyph, 16), label);
