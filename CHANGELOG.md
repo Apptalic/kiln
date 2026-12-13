@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - **Workflows in their own files.** Put each one in `.kiln/workflows/NAME.yml` with the branches that start it under `on: push`, so beta can go to TestFlight and main to the App Store from separate files. kiln.yml still works, and both can be used together.
 - **Several branches, and patterns.** `on: push: [main, "release/*"]`, or `watch: [beta, main]` in kiln.yml. A new branch matching a pattern builds when it appears. Kiln now asks the remote for all its branches in one go each minute.
