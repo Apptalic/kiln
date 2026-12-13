@@ -60,7 +60,7 @@ before(async () => {
   const store = new Store(join(home, 'kiln.db'));
   const secrets = new FileSecrets(join(home, 'secrets.json'));
   const runner = new Runner({ store, home, secrets, keepAwake: false, notify: false });
-  const watcher = new Watcher({ store, runner, lsRemote: async () => undefined });
+  const watcher = new Watcher({ store, runner, heads: async () => new Map() });
   projectId = store.addProject(repo, 'Demo').id;
   sharedStore = store;
   sharedRunner = runner;

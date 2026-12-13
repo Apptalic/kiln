@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -14,6 +14,13 @@ function project(yml: string) {
   writeFileSync(join(repo, 'kiln.yml'), yml);
   const store = new Store(join(home, 'kiln.db'));
   return { store, project: store.addProject(repo, 'Demo') };
+}
+
+function at(sha: string) {
+  return new Map([
+    ['beta', sha],
+    ['main', sha],
+  ]);
 }
 
 const YML = `pipelines:
@@ -36,7 +43,7 @@ test('a branch seen for the first time is only remembered', async () => {
   const watcher = new Watcher({
     store,
     runner: { enqueue: (input) => (queued.push(input.pipeline), {} as never), hasQueued: () => false },
-    lsRemote: async () => 'aaa',
+    heads: async () => at('aaa'),
     originOf: async () => 'https://example.com/repo.git',
   });
   await watcher.tick();
@@ -55,7 +62,7 @@ test('when the branch moves, every pipeline watching it builds once', async () =
       enqueue: (input) => (queued.push(input), {} as never),
       hasQueued: () => false,
     },
-    lsRemote: async () => sha,
+    heads: async () => at(sha),
     originOf: async () => 'https://example.com/repo.git',
   });
   await watcher.tick();
@@ -81,7 +88,7 @@ test('a pipeline already waiting is not queued twice', async () => {
       enqueue: (input) => (queued.push(input.pipeline), {} as never),
       hasQueued: (_id, pipeline) => pipeline === 'ios-beta',
     },
-    lsRemote: async () => 'bbb',
+    heads: async () => at('bbb'),
     originOf: async () => 'https://example.com/repo.git',
   });
   await watcher.tick();
@@ -93,7 +100,7 @@ test('a failing check is reported, not thrown', async () => {
   const watcher = new Watcher({
     store,
     runner: { enqueue: () => ({}) as never, hasQueued: () => false },
-    lsRemote: async () => {
+    heads: async () => {
       throw new Error('offline');
     },
     originOf: async () => 'https://example.com/repo.git',
@@ -137,7 +144,7 @@ function scheduled(now: () => Date, setup?: (store: Store, id: number) => void) 
   const watcher = new Watcher({
     store,
     runner: { enqueue: (input) => (queued.push(input), {} as never), hasQueued: () => false },
-    lsRemote: async () => 'aaa',
+    heads: async () => at('aaa'),
     originOf: async () => 'https://example.com/repo.git',
     now,
   });
@@ -179,10 +186,99 @@ test('restarting Kiln does not run the same night twice (#16)', async () => {
   const again = new Watcher({
     store: first.store,
     runner: { enqueue: (input) => (first.queued.push(input), {} as never), hasQueued: () => false },
-    lsRemote: async () => 'aaa',
+    heads: async () => at('aaa'),
     originOf: async () => 'https://example.com/repo.git',
     now,
   });
   await again.tick();
   assert.equal(first.queued.length, 1);
+});
+
+function workflows(files: Record<string, string>) {
+  const home = mkdtempSync(join(tmpdir(), 'kiln-w-'));
+  const repo = mkdtempSync(join(tmpdir(), 'kiln-wr-'));
+  mkdirSync(join(repo, '.kiln', 'workflows'), { recursive: true });
+  for (const [id, text] of Object.entries(files)) writeFileSync(join(repo, '.kiln', 'workflows', `${id}.yml`), text);
+  const store = new Store(join(home, 'kiln.db'));
+  const p = store.addProject(repo, 'Demo');
+  let remote = new Map<string, string>();
+  const queued: { pipeline: string; branch?: string; trigger: string }[] = [];
+  const asked: string[] = [];
+  const watcher = new Watcher({
+    store,
+    runner: {
+      enqueue: (input) => (queued.push(input), {} as never),
+      hasQueued: () => false,
+    },
+    heads: async (url) => (asked.push(url), remote),
+    originOf: async () => 'https://example.com/repo.git',
+  });
+  return {
+    store,
+    watcher,
+    queued,
+    asked,
+    projectId: p.id,
+    remote: (heads: Record<string, string>) => (remote = new Map(Object.entries(heads))),
+    built: () => queued.map((q) => `${q.pipeline}@${q.branch}`).sort(),
+  };
+}
+
+const TESTFLIGHT = 'on:\n  push: beta\nsteps:\n  - run: echo testflight\n';
+const STORE = 'on:\n  push: [main, "release/*"]\nsteps:\n  - run: echo store\n';
+
+test('beta goes to one workflow and main to another, with one look at the remote', async () => {
+  const w = workflows({ 'ios-beta': TESTFLIGHT, 'ios-release': STORE });
+  w.remote({ beta: 'a1', main: 'b1', 'release/1.0': 'c1', other: 'd1' });
+  await w.watcher.tick();
+  assert.deepEqual(w.built(), [], 'first look only remembers');
+  assert.deepEqual(w.watcher.status(w.projectId).branches, ['beta', 'main', 'release/*']);
+  w.remote({ beta: 'a2', main: 'b1', 'release/1.0': 'c1', other: 'd2' });
+  await w.watcher.tick();
+  assert.deepEqual(w.built(), ['ios-beta@beta']);
+  w.remote({ beta: 'a2', main: 'b2', 'release/1.0': 'c1', other: 'd2' });
+  await w.watcher.tick();
+  assert.deepEqual(w.built(), ['ios-beta@beta', 'ios-release@main']);
+  assert.ok(w.queued.every((q) => q.trigger === 'watch'));
+  assert.equal(w.asked.length, 3);
+});
+
+test('one workflow on two branches builds each branch that moved', async () => {
+  const w = workflows({ 'ios-release': STORE });
+  w.remote({ main: 'b1', 'release/1.0': 'c1' });
+  await w.watcher.tick();
+  w.remote({ main: 'b2', 'release/1.0': 'c2' });
+  await w.watcher.tick();
+  assert.deepEqual(w.built(), ['ios-release@main', 'ios-release@release/1.0']);
+});
+
+test('a new branch that matches a pattern builds, but not on the first look', async () => {
+  const w = workflows({ 'ios-release': STORE });
+  w.remote({ main: 'b1', 'release/1.0': 'c1' });
+  await w.watcher.tick();
+  w.remote({ main: 'b1', 'release/1.0': 'c1', 'release/1.1': 'e1', 'release/1.1/fix': 'f1' });
+  await w.watcher.tick();
+  assert.deepEqual(w.built(), ['ios-release@release/1.1']);
+});
+
+test('adding a pattern later does not build the branches that already match it', async () => {
+  const w = workflows({ 'ios-beta': TESTFLIGHT });
+  w.remote({ beta: 'a1', 'release/1.0': 'c1' });
+  await w.watcher.tick();
+  writeFileSync(join(w.store.project(w.projectId)!.path, '.kiln', 'workflows', 'ios-release.yml'), STORE);
+  await w.watcher.tick();
+  assert.deepEqual(w.built(), []);
+  w.remote({ beta: 'a1', 'release/1.0': 'c2' });
+  await w.watcher.tick();
+  assert.deepEqual(w.built(), ['ios-release@release/1.0']);
+});
+
+test('a new branch named exactly is only remembered, as before', async () => {
+  const w = workflows({ 'ios-beta': TESTFLIGHT });
+  w.remote({});
+  await w.watcher.tick();
+  w.remote({ beta: 'a1' });
+  await w.watcher.tick();
+  assert.deepEqual(w.built(), []);
+  assert.equal(w.store.head(w.projectId, 'beta'), 'a1');
 });

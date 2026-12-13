@@ -41,6 +41,10 @@ function icon(name, size = 18) {
   return svg;
 }
 
+function listOr(items) {
+  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`;
+}
+
 const TRIGGER = { manual: 'by hand', watch: 'branch moved', cli: 'from terminal', schedule: 'scheduled' };
 
 let state = { projects: [] };
@@ -412,7 +416,7 @@ function pipelineCard(project, pipeline, branches, loadingBranches = false) {
       'div',
       { class: 'meta' },
       `${pipeline.steps.length} ${pipeline.steps.length === 1 ? 'step' : 'steps'}`,
-      pipeline.watch ? ` · builds when ${pipeline.watch} moves` : pipeline.schedule ? '' : ' · by hand',
+      pipeline.branches?.length ? ` · builds when ${listOr(pipeline.branches)} moves` : pipeline.schedule ? '' : ' · by hand',
       pipeline.schedule ? ` · runs ${pipeline.schedule}` : '',
     ),
     missing.length

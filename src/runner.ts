@@ -7,7 +7,7 @@ import { copyFile, glob, mkdir, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { CONFIG_FILE, loadConfig, parseConfig } from './config.ts';
+import { CONFIG_FILE, loadConfig, readConfig, WORKFLOWS_DIR } from './config.ts';
 import type { Pipeline } from './config.ts';
 import { createMasker, stripColours } from './mask.ts';
 import type { Project, RunRecord, RunStatus, RunTrigger, Store } from './store.ts';
@@ -73,6 +73,12 @@ function currentBranch(path: string): string {
   }
 }
 
+/** How a run ended, recorded only once its log is fully written. */
+interface Outcome {
+  status: RunStatus;
+  extra: Partial<RunRecord>;
+}
+
 /** Kiln's own files, which Add project writes before anyone has pushed them. */
 const SETUP_FILES = ['kiln.yml', 'fastlane/Fastfile', 'fastlane/Appfile'];
 
@@ -82,7 +88,12 @@ const SETUP_FILES = ['kiln.yml', 'fastlane/Fastfile', 'fastlane/Appfile'];
  */
 async function borrowUnpushed(projectPath: string, checkout: string): Promise<string[]> {
   const borrowed: string[] = [];
-  for (const file of SETUP_FILES) {
+  const workflows = existsSync(join(projectPath, WORKFLOWS_DIR))
+    ? readdirSync(join(projectPath, WORKFLOWS_DIR))
+        .filter((name) => /\.ya?ml$/.test(name))
+        .map((name) => `${WORKFLOWS_DIR}/${name}`)
+    : [];
+  for (const file of [...SETUP_FILES, ...workflows]) {
     if (existsSync(join(checkout, file)) || !existsSync(join(projectPath, file))) continue;
     await mkdir(dirname(join(checkout, file)), { recursive: true });
     await copyFile(join(projectPath, file), join(checkout, file));
@@ -214,10 +225,14 @@ export class Runner extends EventEmitter {
     return () => clearInterval(timer);
   }
 
-  hasQueued(projectId: number, pipeline: string): boolean {
+  hasQueued(projectId: number, pipeline: string, branch?: string): boolean {
     return this.queue.some((id) => {
       const queued = this.options.store.run(id);
-      return queued?.projectId === projectId && queued.pipeline === pipeline;
+      return (
+        queued?.projectId === projectId &&
+        queued.pipeline === pipeline &&
+        (branch === undefined || queued.branch === branch)
+      );
     });
   }
 
@@ -248,13 +263,9 @@ export class Runner extends EventEmitter {
     const { store } = this.options;
     const project = store.project(input.projectId);
     if (!project) throw new Error(`No project with id ${input.projectId}.`);
-    const configFile = join(project.path, CONFIG_FILE);
-    if (!existsSync(configFile)) {
-      throw new Error(`No ${CONFIG_FILE} in ${project.path}. Run "kiln init" there to make one.`);
-    }
-    const config = parseConfig(readFileSync(configFile, 'utf8'));
+    const config = readConfig(project.path);
     if (!config.pipelines.some((p) => p.id === input.pipeline)) {
-      throw new Error(`No pipeline "${input.pipeline}" in ${project.name}'s ${CONFIG_FILE}.`);
+      throw new Error(`No pipeline "${input.pipeline}" in ${project.name}'s ${CONFIG_FILE} or ${WORKFLOWS_DIR}.`);
     }
     const record = store.createRun({
       projectId: project.id,
@@ -338,16 +349,17 @@ export class Runner extends EventEmitter {
     this.active = { runId, cancelled: false, timedOut: false };
     this.emit('run', store.updateRun(runId, { status: 'running', startedAt: new Date().toISOString() }));
 
-    let record: RunRecord;
+    let outcome: Outcome;
     try {
-      record = await this.build(queued, project, write);
+      outcome = await this.build(queued, project, write);
     } catch (error) {
       write(`\n✗ ${(error as Error).message}\n`);
-      record = this.finish(runId, 'failed', { message: (error as Error).message });
+      outcome = { status: 'failed', extra: { message: (error as Error).message } };
     } finally {
       this.here.delete(runId);
     }
     await new Promise<void>((resolve) => log.end(resolve));
+    const record = this.finish(runId, outcome.status, outcome.extra);
     this.notify(record, project);
     try {
       await this.options.onFinish?.(record, project);
@@ -361,7 +373,7 @@ export class Runner extends EventEmitter {
     queued: RunRecord,
     project: Project,
     write: (text: string) => void,
-  ): Promise<RunRecord> {
+  ): Promise<Outcome> {
     const { store } = this.options;
     const runId = queued.id;
     const branch = queued.branch ?? 'main';
@@ -385,7 +397,11 @@ export class Runner extends EventEmitter {
     const config = await loadConfig(cwd);
     const pipeline = config.pipelines.find((p) => p.id === queued.pipeline);
     if (!pipeline) {
-      return this.failWith(runId, write, `${branch} has no pipeline "${queued.pipeline}" in its ${CONFIG_FILE}.`);
+      return this.failWith(
+        runId,
+        write,
+        `${branch} has no pipeline "${queued.pipeline}" in its ${CONFIG_FILE} or ${WORKFLOWS_DIR}.`,
+      );
     }
 
     const values: Record<string, string> = {};
@@ -430,7 +446,7 @@ export class Runner extends EventEmitter {
       const seconds = Math.round((Date.now() - started) / 1000);
       if (this.active?.cancelled) {
         write(`\n■ Cancelled during "${step.name}".\n`);
-        return this.finish(runId, 'cancelled', { message: `Cancelled during "${step.name}".`, artifacts: await keep() });
+        return { status: 'cancelled', extra: { message: `Cancelled during "${step.name}".`, artifacts: await keep() } };
       }
       if (this.active?.timedOut) {
         return this.failWith(
@@ -449,7 +465,7 @@ export class Runner extends EventEmitter {
 
     const artifacts = await keep();
     write('\n✓ Passed\n');
-    return this.finish(runId, 'passed', { artifacts });
+    return { status: 'passed', extra: { artifacts } };
   }
 
   private failWith(
@@ -458,9 +474,9 @@ export class Runner extends EventEmitter {
     message: string,
     failedStep?: string,
     artifacts?: string[],
-  ) {
+  ): Outcome {
     write(`\n✗ ${message}\n`);
-    return this.finish(runId, 'failed', { message, failedStep, ...(artifacts?.length ? { artifacts } : {}) });
+    return { status: 'failed', extra: { message, failedStep, ...(artifacts?.length ? { artifacts } : {}) } };
   }
 
   private async git(cwd: string, args: string[]): Promise<string> {

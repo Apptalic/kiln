@@ -139,14 +139,40 @@ pipelines:
 - **Steps** are shell commands, run in order. A step that fails stops the run.
 - **Secrets** are given to the steps as environment variables, under the same names.
 - **Artifacts** are files kept after a successful run, downloadable from the run page.
+- **Watch** takes one branch or a list: `watch: [beta, main]`.
 - **Schedule** runs a pipeline by itself at a time on your Mac's clock: `"02:00"` every day, or with days first, like `"weekdays 02:00"`, `"weekends 9:00"` or `"mon,thu 18:30"`. It builds the `watch` branch, or the project's current branch. A new schedule waits for its next time. If the Mac was asleep at that time, the run starts when it wakes, unless it's over 12 hours late.
+
+## Workflows: one file each
+
+Instead of, or as well as, kiln.yml, each workflow can have its own file in `.kiln/workflows/`. The file name is its id. This keeps "beta goes to TestFlight, main goes to the App Store" as two separate files:
+
+```yaml
+# .kiln/workflows/ios-release.yml
+title: iOS production (App Store)
+on:
+  push: [main, "release/*"]   # branches, or patterns, that start it
+  schedule: weekdays 02:00    # optional
+timeout: 120
+secrets: [ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8]
+steps:
+  - name: Build and send for review
+    run: fastlane ios release
+artifacts:
+  - build/ios/ipa/*.ipa
+```
+
+- **Patterns:** `*` matches within one part of a branch name, so `release/*` is `release/1.4` but not `release/1.4/fix`. `**` crosses parts.
+- **A new branch** that matches a pattern Kiln was already watching builds straight away. Branches that already matched when you added the pattern wait until they next move.
+- **Make one** with `kiln workflow new ios-release --on main --from ios-beta`. That copies the steps of ios-beta, which you then change. Leave out `--from` for a blank one, and leave out everything to be asked. Quote patterns in the terminal: `--on 'main,release/*'`.
+- **Not pushed yet?** A workflow file that's in your project folder but not yet on the branch being built is used from the folder, and the log says so.
+- kiln.yml can then hold just `name:`, or other pipelines. An id used in both is an error.
 
 ## How builds run
 
 - **A separate copy of your repo:** each run checks out the branch into Kiln's own copy, `~/.kiln/workspaces`, so a build never touches the folder you're working in.
 - **Pushed work only:** it builds what's on `origin`. To build your folder as it is, uncommitted changes and all, use `kiln run PIPELINE --here`.
 - **One build at a time.** Others wait in the queue.
-- **Watching branches:** Kiln checks them every minute. A branch seen for the first time is only remembered, so adding a project doesn't start a build.
+- **Watching branches:** Kiln looks at the remote's branches every minute and builds each workflow whose branches moved. A branch seen for the first time is only remembered, so adding a project or a workflow doesn't start a build.
 - **Awake:** the Mac stays awake while a build runs.
 - **Tidy:** Kiln keeps the logs and files of each project's latest 20 finished runs and deletes older ones, so it doesn't fill your disk. Change the number with `"keepRuns"` in `~/.kiln/settings.json`. Check my Mac shows how much space Kiln uses.
 
@@ -157,6 +183,8 @@ pipelines:
 | `kiln` | Start Kiln and open it in your browser |
 | `kiln init [--watch BRANCH] [--flavor NAME]` | Look at this project and write its `kiln.yml` and Fastfile |
 | `kiln add [path]` | Add a project |
+| `kiln workflow new [NAME] [--on BRANCHES] [--from ID]` | Add a workflow file that builds when those branches move |
+| `kiln workflow list` | Each workflow and what starts it |
 | `kiln run PIPELINE [--branch B] [--here]` | Run now and print the log |
 | `kiln secret set NAME` | Save a secret. Typed hidden, or piped: `kiln secret set ASC_KEY_P8 < AuthKey.p8` |
 | `kiln secret list` / `kiln secret rm NAME` | See or remove secrets |

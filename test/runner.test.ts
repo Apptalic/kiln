@@ -219,6 +219,50 @@ test('a kiln.yml not pushed yet is taken from the project folder, and the log sa
   assert.match(log, /has-fastfile/);
 });
 
+test('a run is only reported finished once its whole log is written', async () => {
+  const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: echo last-words\n');
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const logAtFinish = new Promise<string>((resolve) => {
+    runner.on('run', (run: RunRecord) => {
+      if (run.status === 'passed') resolve(readFileSync(runner.logPath(run.id), 'utf8'));
+    });
+  });
+  runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
+  const log = await logAtFinish;
+  assert.match(log, /last-words/);
+  assert.match(log, /✓ Passed/);
+});
+
+test('a workflow file not merged yet is taken from the project folder, and builds the branch it names', async () => {
+  const repo = makeRepo('name: Demo\n', {
+    '.kiln/workflows/ios-beta.yml': 'on:\n  push: main\nsteps:\n  - run: echo beta-on-$KILN_BRANCH\n',
+  });
+  mkdirSync(join(repo, '.kiln', 'workflows'), { recursive: true });
+  writeFileSync(join(repo, '.kiln', 'workflows', 'ios-release.yml'), 'on:\n  push: main\nsteps:\n  - run: echo release-on-$KILN_BRANCH\n');
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const queued = runner.enqueue({ projectId: project.id, pipeline: 'ios-release', trigger: 'watch', branch: 'main' });
+  const run = await finished(runner, queued.id);
+  assert.equal(run.status, 'passed');
+  const log = readFileSync(runner.logPath(run.id), 'utf8');
+  assert.match(log, /\.kiln\/workflows\/ios-release\.yml isn’t pushed yet/);
+  assert.match(log, /release-on-main/);
+});
+
+test('a run waiting on one branch does not hold back the same workflow on another', () => {
+  const repo = makeRepo('pipelines:\n  ship:\n    watch: [beta, main]\n    steps:\n      - run: sleep 5\n');
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const first = runner.enqueue({ projectId: project.id, pipeline: 'ship', trigger: 'watch', branch: 'beta' });
+  const second = runner.enqueue({ projectId: project.id, pipeline: 'ship', trigger: 'watch', branch: 'main' });
+  assert.ok(runner.hasQueued(project.id, 'ship', 'main'));
+  assert.ok(!runner.hasQueued(project.id, 'ship', 'release/1.0'));
+  assert.ok(runner.hasQueued(project.id, 'ship'));
+  runner.cancel(second.id);
+  runner.cancel(first.id);
+});
+
 function livePid(): { pid: number; stop: () => void } {
   const child = spawn('sleep', ['60'], { stdio: 'ignore' });
   return { pid: child.pid!, stop: () => child.kill() };

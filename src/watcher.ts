@@ -1,8 +1,6 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { CONFIG_FILE, parseConfig } from './config.ts';
+import { branchMatches, CONFIG_FILE, hasConfig, isPattern, readConfig, WORKFLOWS_DIR } from './config.ts';
 import type { KilnConfig } from './config.ts';
 import { latestSlot } from './schedule.ts';
 import type { EnqueueInput } from './runner.ts';
@@ -20,10 +18,11 @@ export interface WatcherOptions {
   store: Store;
   runner: {
     enqueue(input: EnqueueInput): RunRecord;
-    hasQueued(projectId: number, pipeline: string): boolean;
+    hasQueued(projectId: number, pipeline: string, branch?: string): boolean;
   };
   intervalMs?: number;
-  lsRemote?: (url: string, branch: string) => Promise<string | undefined>;
+  /** Every branch on the remote and the commit it is at. */
+  heads?: (url: string) => Promise<Map<string, string>>;
   originOf?: (path: string) => Promise<string>;
   /** The clock, for tests. */
   now?: () => Date;
@@ -32,13 +31,22 @@ export interface WatcherOptions {
 /** A run missed while the Mac was off still runs if it is at most this late. */
 const CATCH_UP_MS = 12 * 60 * 60 * 1000;
 
-async function gitLsRemote(url: string, branch: string): Promise<string | undefined> {
-  const { stdout } = await exec('git', ['ls-remote', url, `refs/heads/${branch}`], {
+async function gitHeads(url: string): Promise<Map<string, string>> {
+  const { stdout } = await exec('git', ['ls-remote', '--heads', url], {
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     timeout: 30_000,
+    maxBuffer: 32 * 1024 * 1024,
   });
-  return stdout.split(/\s/)[0] || undefined;
+  const heads = new Map<string, string>();
+  for (const line of stdout.split('\n')) {
+    const [sha, ref] = line.split('\t');
+    if (sha && ref?.startsWith('refs/heads/')) heads.set(ref.slice('refs/heads/'.length), sha);
+  }
+  return heads;
 }
+
+/** Remembers that a pattern has been looked at; git branch names can't hold a colon. */
+const patternKey = (pattern: string) => `:${pattern}`;
 
 async function gitOrigin(path: string): Promise<string> {
   try {
@@ -50,10 +58,12 @@ async function gitOrigin(path: string): Promise<string> {
 }
 
 /**
- * Checks each watched branch every minute and starts its pipelines when the
- * branch moves, and starts scheduled pipelines when their time comes. A
- * branch or schedule seen for the first time is only remembered, so adding
- * a project or a schedule doesn't set off a build.
+ * Looks at the remote's branches every minute and starts each pipeline whose
+ * branches or patterns match one that moved, and starts scheduled pipelines
+ * when their time comes. A branch or schedule seen for the first time is only
+ * remembered, so adding a project, a workflow or a schedule doesn't set off a
+ * build. The exception is a new branch matching a pattern Kiln was already
+ * watching, such as a fresh release/1.4 under release/*: that one builds.
  */
 export class Watcher {
   private readonly options: WatcherOptions;
@@ -108,33 +118,34 @@ export class Watcher {
 
   private async check(projectId: number, path: string): Promise<void> {
     const { store, runner } = this.options;
-    const lsRemote = this.options.lsRemote ?? gitLsRemote;
+    const heads = this.options.heads ?? gitHeads;
     const originOf = this.options.originOf ?? gitOrigin;
-    const file = join(path, CONFIG_FILE);
     const status: WatchStatus = { branches: [], checkedAt: new Date().toISOString() };
     try {
-      if (!existsSync(file)) throw new Error(`No ${CONFIG_FILE} in the project folder.`);
-      const config = parseConfig(readFileSync(file, 'utf8'));
+      if (!hasConfig(path)) throw new Error(`No ${CONFIG_FILE} or ${WORKFLOWS_DIR} in the project folder.`);
+      const config = readConfig(path);
       this.runSchedules(projectId, config);
-      const byBranch = new Map<string, string[]>();
-      for (const pipeline of config.pipelines) {
-        if (!pipeline.watch) continue;
-        byBranch.set(pipeline.watch, [...(byBranch.get(pipeline.watch) ?? []), pipeline.id]);
-      }
-      status.branches = [...byBranch.keys()];
-      if (byBranch.size === 0) return;
-      const origin = await originOf(path);
-      for (const [branch, pipelines] of byBranch) {
-        const sha = await lsRemote(origin, branch);
-        if (!sha) continue;
-        const known = store.head(projectId, branch);
+      const watching = config.pipelines.filter((p) => p.branches.length > 0);
+      status.branches = [...new Set(watching.flatMap((p) => p.branches))];
+      if (watching.length === 0) return;
+      const patterns = status.branches.filter(isPattern);
+      const known = new Set(patterns.filter((pattern) => store.head(projectId, patternKey(pattern))));
+      const remote = await heads(await originOf(path));
+      for (const [branch, sha] of remote) {
+        const matching = watching.filter((p) => p.branches.some((b) => branchMatches(b, branch)));
+        if (matching.length === 0) continue;
+        const before = store.head(projectId, branch);
+        if (before === sha) continue;
         store.setHead(projectId, branch, sha);
-        if (!known || known === sha) continue;
-        for (const pipeline of pipelines) {
-          if (runner.hasQueued(projectId, pipeline)) continue;
-          runner.enqueue({ projectId, pipeline, trigger: 'watch', branch });
+        const starts = before
+          ? matching
+          : matching.filter((p) => p.branches.some((b) => known.has(b) && branchMatches(b, branch)));
+        for (const pipeline of starts) {
+          if (runner.hasQueued(projectId, pipeline.id, branch)) continue;
+          runner.enqueue({ projectId, pipeline: pipeline.id, trigger: 'watch', branch });
         }
       }
+      for (const pattern of patterns) store.setHead(projectId, patternKey(pattern), 'seen');
     } catch (error) {
       status.error = (error as Error).message;
     } finally {
