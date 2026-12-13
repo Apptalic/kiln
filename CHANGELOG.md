@@ -6,6 +6,7 @@
 - **Several branches, and patterns.** `on: push: [main, "release/*"]`, or `watch: [beta, main]` in kiln.yml. A new branch matching a pattern builds when it appears. Kiln now asks the remote for all its branches in one go each minute.
 - **`kiln workflow new`** writes a workflow file, copying the steps of another with `--from`. **`kiln workflow list`** shows what starts each one.
 - The same workflow can wait in the queue for two branches at once, instead of the second being dropped.
+- A run is marked finished only once its log is fully written, so the last lines of a build no longer go missing from the page.
 
 ## 0.8.0
 

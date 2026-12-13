@@ -219,6 +219,21 @@ test('a kiln.yml not pushed yet is taken from the project folder, and the log sa
   assert.match(log, /has-fastfile/);
 });
 
+test('a run is only reported finished once its whole log is written', async () => {
+  const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: echo last-words\n');
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const logAtFinish = new Promise<string>((resolve) => {
+    runner.on('run', (run: RunRecord) => {
+      if (run.status === 'passed') resolve(readFileSync(runner.logPath(run.id), 'utf8'));
+    });
+  });
+  runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
+  const log = await logAtFinish;
+  assert.match(log, /last-words/);
+  assert.match(log, /✓ Passed/);
+});
+
 test('a workflow file not merged yet is taken from the project folder, and builds the branch it names', async () => {
   const repo = makeRepo('name: Demo\n', {
     '.kiln/workflows/ios-beta.yml': 'on:\n  push: main\nsteps:\n  - run: echo beta-on-$KILN_BRANCH\n',

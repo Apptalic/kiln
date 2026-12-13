@@ -73,6 +73,12 @@ function currentBranch(path: string): string {
   }
 }
 
+/** How a run ended, recorded only once its log is fully written. */
+interface Outcome {
+  status: RunStatus;
+  extra: Partial<RunRecord>;
+}
+
 /** Kiln's own files, which Add project writes before anyone has pushed them. */
 const SETUP_FILES = ['kiln.yml', 'fastlane/Fastfile', 'fastlane/Appfile'];
 
@@ -343,16 +349,17 @@ export class Runner extends EventEmitter {
     this.active = { runId, cancelled: false, timedOut: false };
     this.emit('run', store.updateRun(runId, { status: 'running', startedAt: new Date().toISOString() }));
 
-    let record: RunRecord;
+    let outcome: Outcome;
     try {
-      record = await this.build(queued, project, write);
+      outcome = await this.build(queued, project, write);
     } catch (error) {
       write(`\n✗ ${(error as Error).message}\n`);
-      record = this.finish(runId, 'failed', { message: (error as Error).message });
+      outcome = { status: 'failed', extra: { message: (error as Error).message } };
     } finally {
       this.here.delete(runId);
     }
     await new Promise<void>((resolve) => log.end(resolve));
+    const record = this.finish(runId, outcome.status, outcome.extra);
     this.notify(record, project);
     try {
       await this.options.onFinish?.(record, project);
@@ -366,7 +373,7 @@ export class Runner extends EventEmitter {
     queued: RunRecord,
     project: Project,
     write: (text: string) => void,
-  ): Promise<RunRecord> {
+  ): Promise<Outcome> {
     const { store } = this.options;
     const runId = queued.id;
     const branch = queued.branch ?? 'main';
@@ -439,7 +446,7 @@ export class Runner extends EventEmitter {
       const seconds = Math.round((Date.now() - started) / 1000);
       if (this.active?.cancelled) {
         write(`\n■ Cancelled during "${step.name}".\n`);
-        return this.finish(runId, 'cancelled', { message: `Cancelled during "${step.name}".`, artifacts: await keep() });
+        return { status: 'cancelled', extra: { message: `Cancelled during "${step.name}".`, artifacts: await keep() } };
       }
       if (this.active?.timedOut) {
         return this.failWith(
@@ -458,7 +465,7 @@ export class Runner extends EventEmitter {
 
     const artifacts = await keep();
     write('\n✓ Passed\n');
-    return this.finish(runId, 'passed', { artifacts });
+    return { status: 'passed', extra: { artifacts } };
   }
 
   private failWith(
@@ -467,9 +474,9 @@ export class Runner extends EventEmitter {
     message: string,
     failedStep?: string,
     artifacts?: string[],
-  ) {
+  ): Outcome {
     write(`\n✗ ${message}\n`);
-    return this.finish(runId, 'failed', { message, failedStep, ...(artifacts?.length ? { artifacts } : {}) });
+    return { status: 'failed', extra: { message, failedStep, ...(artifacts?.length ? { artifacts } : {}) } };
   }
 
   private async git(cwd: string, args: string[]): Promise<string> {
