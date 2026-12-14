@@ -11,6 +11,10 @@ export interface SetupChoices {
   /** Branch whose every change builds the beta pipelines. */
   watch?: string;
   flavor?: string;
+  /** Also write production workflows, which prepare App Store and Play releases. */
+  release?: boolean;
+  /** Branch whose every change prepares a production release; main by default. */
+  releaseBranch?: string;
 }
 
 export interface SecretNeed {
@@ -26,6 +30,8 @@ export interface SecretNeed {
 
 export interface GeneratedSetup {
   kilnYml: string;
+  /** Production workflows, by path in the project, each in its own file. */
+  workflows: Record<string, string>;
   /** Undefined when the project already has a Fastfile, which is kept. */
   fastfile?: string;
   /** Lanes an existing Fastfile needs for the pipelines chosen. */
@@ -122,6 +128,41 @@ function chosenFlavor(project: DetectedProject, choices: SetupChoices): string |
   return project.flavors[0];
 }
 
+const RELEASE_HEADER = (store: string) =>
+  `# Prepares a ${store} release whenever the branch below moves. Written by Kiln; edit freely.\n` +
+  '# By default the release waits for you to press the last button in the store.\n' +
+  '# Docs: https://github.com/Apptalic/kiln\n';
+
+/** Production twins of the beta pipelines: same checks, a release lane, the release branch. */
+function releaseWorkflows(
+  pipelines: Record<string, unknown>,
+  choices: SetupChoices,
+  ios: boolean,
+  android: boolean,
+): Record<string, string> {
+  if (!choices.release) return {};
+  const branch = choices.releaseBranch?.trim() || 'main';
+  const twin = (betaId: string, title: string, lane: string, stepName: string) => {
+    const beta = pipelines[betaId] as { timeout: number; env?: Record<string, string>; secrets: string[]; steps: { name: string; run: string }[]; artifacts: string[] };
+    const steps = [...beta.steps.slice(0, -1), { name: stepName, run: lane }];
+    return stringify(
+      { title, on: { push: branch }, timeout: beta.timeout + 30, ...(beta.env ? { env: beta.env } : {}), secrets: beta.secrets, steps, artifacts: beta.artifacts },
+      { lineWidth: 0, aliasDuplicateObjects: false },
+    );
+  };
+  const files: Record<string, string> = {};
+  if (ios && pipelines['ios-beta']) {
+    files['.kiln/workflows/ios-release.yml'] =
+      RELEASE_HEADER('App Store') + twin('ios-beta', 'iOS production (App Store)', 'fastlane ios release', 'Build and prepare the App Store release');
+  }
+  if (android && pipelines['android-beta']) {
+    files['.kiln/workflows/android-release.yml'] =
+      RELEASE_HEADER('Google Play') +
+      twin('android-beta', 'Android production (Google Play)', 'fastlane android release', 'Build and prepare the Play production release');
+  }
+  return files;
+}
+
 export function generateSetup(project: DetectedProject, choices: SetupChoices): GeneratedSetup {
   const flavor = chosenFlavor(project, choices);
   const ios = choices.ios && !!project.ios;
@@ -198,17 +239,20 @@ export function generateSetup(project: DetectedProject, choices: SetupChoices): 
     '# Secrets live in your Keychain; add them under Secrets in Kiln.\n' +
     '# Docs: https://github.com/Apptalic/kiln\n';
   const kilnYml = `${header}${stringify({ name: project.name, pipelines }, { lineWidth: 0, aliasDuplicateObjects: false })}`;
+  const workflows = releaseWorkflows(pipelines, choices, ios, android);
 
   const neededLanes = [
     ...(ios ? ['ios beta'] : []),
     ...(android ? ['android beta'] : []),
+    ...(choices.release && ios ? ['ios release'] : []),
+    ...(choices.release && android ? ['android release'] : []),
     ...(project.kind === 'ios' && choices.checks ? ['ios test'] : []),
   ];
   if (project.fastlane.exists) {
-    return { kilnYml, missingLanes: neededLanes.filter((lane) => !project.fastlane.lanes.includes(lane)) };
+    return { kilnYml, workflows, missingLanes: neededLanes.filter((lane) => !project.fastlane.lanes.includes(lane)) };
   }
   if (!ios && !android && !(project.kind === 'ios' && choices.checks)) {
-    return { kilnYml, missingLanes: [] };
+    return { kilnYml, workflows, missingLanes: [] };
   }
 
   const iosValues = {
@@ -241,5 +285,5 @@ export function generateSetup(project: DetectedProject, choices: SetupChoices): 
       ANDROID_FLAVOR: flavor ?? '',
     });
   }
-  return { kilnYml, fastfile, missingLanes: [] };
+  return { kilnYml, workflows, fastfile, missingLanes: [] };
 }

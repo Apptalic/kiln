@@ -152,3 +152,15 @@ export function deleteWorkflow(projectPath: string, id: string): string {
   }
   return file;
 }
+
+/** Writes generated workflow files that aren't there yet. Returns the ones written. */
+export function writeNewWorkflows(projectPath: string, files: Record<string, string>): string[] {
+  const written: string[] = [];
+  for (const [file, text] of Object.entries(files)) {
+    if (existsSync(join(projectPath, file))) continue;
+    mkdirSync(join(projectPath, WORKFLOWS_DIR), { recursive: true });
+    writeFileSync(join(projectPath, file), text);
+    written.push(file);
+  }
+  return written;
+}

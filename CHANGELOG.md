@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Production releases (#17).** Setting up a project can now also add iOS production and Android production workflows. Each is in its own file in `.kiln/workflows` and runs when `main` changes.
+  - They build the app and prepare the App Store version and the Play production release.
+  - By default they stop before anything goes public: you press Submit for Review in App Store Connect and Roll out in Play Console.
+  - `submit:true`, `phased:true` and `rollout:0.1` on the step's command let Kiln go further.
+  - Release notes come from `release-notes.txt`.
+- Kiln's Fastfile templates gain `ios release` and `android release` lanes, sharing the build code with the beta lanes. An existing Fastfile is told which release lanes it lacks.
+- `kiln init` adds the production workflows unless you pass `--no-release`. `--release-branch` picks a branch other than main.
+
 ## 0.11.0
 
 - **Pick a workflow from a drop-down.** The Workflow button at the top of a project opens a list of its workflows, with what starts each one, and New workflow at the end. A project opens on its first workflow; the side list and the All workflows overview are gone.

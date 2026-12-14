@@ -100,9 +100,15 @@ test('detect and preview describe the app without writing anything', async () =>
 });
 
 test('setup writes kiln.yml and the Fastfile, and adds the project once', async () => {
-  const done = await call('/api/setup', 'POST', { path: app, choices: { checks: true, ios: true, android: false } });
+  const done = await call('/api/setup', 'POST', {
+    path: app,
+    choices: { checks: true, ios: true, android: false, release: true, releaseBranch: 'main' },
+  });
   assert.equal(done.status, 201);
   assert.equal(done.json.wroteFastfile, true);
+  assert.deepEqual(done.json.wroteWorkflows, ['.kiln/workflows/ios-release.yml']);
+  assert.match(readFileSync(join(app, '.kiln', 'workflows', 'ios-release.yml'), 'utf8'), /fastlane ios release/);
+  assert.match(readFileSync(join(app, 'fastlane', 'Fastfile'), 'utf8'), /lane :release/);
   assert.match(readFileSync(join(app, 'fastlane', 'Fastfile'), 'utf8'), /com\.example\.lumen/);
   assert.deepEqual(parseConfig(readFileSync(join(app, 'kiln.yml'), 'utf8')).pipelines.map((p) => p.id), ['checks', 'ios-beta']);
 

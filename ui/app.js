@@ -1061,6 +1061,13 @@ function addProjectView() {
       found.android ? `Builds ${found.android.packageName ?? 'the app'} and sends it to Play.` : 'No Android app found in this project.',
       Boolean(found.android),
     );
+    const release = box(
+      'release',
+      'Production releases',
+      'Builds and prepares App Store and Play production releases. You press the last button in each store.',
+      Boolean(found.ios || found.android),
+    );
+    const releaseBranch = h('input', { value: 'main', 'aria-label': 'Branch that prepares releases', spellcheck: 'false', class: 'mono' });
     const watchText = h('input', { value: 'beta', 'aria-label': 'Branch that builds betas', spellcheck: 'false' });
     const watchSlot = h('div', { class: 'watch-slot' }, loadingSelect('Branch that builds betas'));
     let watchSelect;
@@ -1108,6 +1115,8 @@ function addProjectView() {
       android: android.input.checked,
       watch: watch.value.trim(),
       flavor: flavor?.value,
+      release: release.input.checked,
+      releaseBranch: releaseBranch.value.trim(),
     });
     const showPreview = async () => {
       error.textContent = '';
@@ -1115,6 +1124,7 @@ function addProjectView() {
         const setup = await api('/setup/preview', { method: 'POST', body: { path: found.path, choices: choices() } });
         fill(preview, 
           h('details', {}, h('summary', {}, 'kiln.yml'), h('pre', { class: 'code' }, setup.kilnYml)),
+          Object.entries(setup.workflows).map(([file, text]) => h('details', {}, h('summary', {}, file), h('pre', { class: 'code' }, text))),
           setup.fastfile
             ? h('details', {}, h('summary', {}, 'fastlane/Fastfile'), h('pre', { class: 'code' }, setup.fastfile))
             : setup.missingLanes.length
@@ -1126,7 +1136,7 @@ function addProjectView() {
         error.textContent = e.message;
       }
     };
-    for (const input of [checks.input, ios.input, android.input, watchText, flavor].filter(Boolean)) {
+    for (const input of [checks.input, ios.input, android.input, release.input, releaseBranch, watchText, flavor].filter(Boolean)) {
       input.addEventListener('change', showPreview);
     }
     const go = h(
@@ -1143,7 +1153,7 @@ function addProjectView() {
             await loadState();
             location.hash = `#/p/${done.project.id}/secrets`;
             toast(
-              `${done.wroteFastfile ? 'Wrote kiln.yml and fastlane/Fastfile' : 'Wrote kiln.yml'}. Now add the keys. ` +
+              `Wrote ${['kiln.yml', ...(done.wroteWorkflows ?? []), ...(done.wroteFastfile ? ['fastlane/Fastfile'] : [])].join(', ')}. Now add the keys. ` +
                 'Builds use these files straight away; commit and push them when you’re ready.',
             );
           } catch (e) {
@@ -1155,11 +1165,12 @@ function addProjectView() {
       `Set up ${found.name}`,
     );
     fill(body, 
-      h('div', { class: 'choices' }, checks.el, ios.el, android.el),
+      h('div', { class: 'choices' }, checks.el, ios.el, android.el, release.el),
       h(
         'div',
         { class: 'settings-grid' },
         h('label', {}, h('span', { class: 'sub' }, 'Build betas whenever this branch changes'), watchSlot),
+        h('label', {}, h('span', { class: 'sub' }, 'Prepare releases whenever this branch changes'), releaseBranch),
         flavor ? h('label', {}, h('span', { class: 'sub' }, 'Flavour to ship'), flavor) : null,
       ),
       h('h2', {}, 'What Kiln will write'),

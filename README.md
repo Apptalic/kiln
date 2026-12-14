@@ -6,7 +6,7 @@ Kiln runs your pipelines on the computer you already have, so there are no build
 
 - **A Run button** for each pipeline, and **live logs** as builds go.
 - **Run history** with status, commit, timing, and the built `.ipa` or `.aab` to download.
-- **Builds when a branch moves.** Merge to `beta` and TestFlight and Google Play get a new build.
+- **Builds when a branch moves.** Merge to `beta` and TestFlight and Google Play get a new build. Merge to `main` and Kiln prepares the App Store and Play production releases.
 - **Secrets in the macOS Keychain.** They're handed to a build only while it runs, and hidden in logs.
 - **A ✓ or ✗ on your GitHub commits**, if you add a token.
 
@@ -70,8 +70,9 @@ Kiln asks npm for its latest version every few hours, the same request as `npm v
    - ☑ Run the tests
    - ☑ iOS → TestFlight
    - ☑ Android → Google Play internal testing
+   - ☑ Production releases, when `main` changes
 
-   It shows the `kiln.yml` and fastlane `Fastfile` it will write before writing them. An existing Fastfile is never overwritten.
+   It shows the `kiln.yml`, the production workflows and the fastlane `Fastfile` it will write before writing them. An existing Fastfile is never overwritten.
 
 3. Add the keys by dropping the files in: the App Store Connect `.p8`, the Google Play service-account `.json` and the Android upload `.jks`. Kiln reads what it can from them (the Key ID, the account's email, the key's fingerprint) and tells you where to get anything that's missing.
 4. Press **Test connection** to check the keys with Apple and Google before the first build.
@@ -81,9 +82,9 @@ From the terminal, `kiln init` does step 2 the same way.
 
 | App | Set up for you |
 |---|---|
-| Flutter | Tests, TestFlight, Play internal testing |
-| Native iOS (Swift / Objective-C) | Tests, TestFlight |
-| Native Android (Kotlin / Java) | Tests, Play internal testing |
+| Flutter | Tests, TestFlight, Play internal testing, App Store and Play production |
+| Native iOS (Swift / Objective-C) | Tests, TestFlight, App Store |
+| Native Android (Kotlin / Java) | Tests, Play internal testing, Play production |
 | React Native, Expo, web | Not yet ([#10](https://github.com/Apptalic/kiln/issues/10), [#14](https://github.com/Apptalic/kiln/issues/14)). Write `kiln.yml` by hand for now. |
 
 **Check my Mac** (in the sidebar, or `kiln doctor`) checks that Xcode, Flutter, fastlane, CocoaPods, Java and the Android SDK are ready for your projects, that there's enough disk space, and that git can fetch each project in the background, and gives the exact fix for anything that isn't.
@@ -168,6 +169,26 @@ artifacts:
 - **Not pushed yet?** A workflow file that's in your project folder but not yet on the branch being built is used from the folder, and the log says so.
 - kiln.yml can then hold just `name:`, or other pipelines. An id used in both is an error.
 
+## Production releases
+
+The production workflows run `fastlane ios release` and `fastlane android release`. These build the app with the next build number and upload it, then stop before anything reaches the public:
+
+- **App Store:** the build goes on a new App Store version, which waits for you to press **Submit for Review** in App Store Connect.
+- **Google Play:** the release is saved as a **draft** on the production track. You press **Roll out** in Play Console.
+
+To let Kiln go further, add options to the step's command in the workflow:
+
+| Command | What it does |
+|---|---|
+| `fastlane ios release submit:true` | Submits for review straight away |
+| `fastlane ios release submit:true phased:true` | Also releases over Apple's 7-day phased release once approved |
+| `fastlane android release rollout:0.1` | Rolls out to 10% of users; raise it in Play Console |
+| `fastlane android release rollout:1` | Rolls out to everyone |
+
+**Release notes:** put them in `release-notes.txt` at the top of the repo. They become the App Store "What's New" text and the Play release notes (first 500 characters, in `en-US` unless you add `language:de-DE`). Without the file, releases go out without notes.
+
+An existing Fastfile is kept. Kiln tells you if it lacks the `release` lanes, and the ones in its templates (`templates/fastlane/`) show what they do.
+
 ## How builds run
 
 - **A separate copy of your repo:** each run checks out the branch into Kiln's own copy, `~/.kiln/workspaces`, so a build never touches the folder you're working in.
@@ -182,7 +203,7 @@ artifacts:
 | Command | What it does |
 |---|---|
 | `kiln` | Start Kiln and open it in your browser |
-| `kiln init [--watch BRANCH] [--flavor NAME]` | Look at this project and write its `kiln.yml` and Fastfile |
+| `kiln init [--watch BRANCH] [--flavor NAME] [--release-branch main] [--no-release]` | Look at this project and write its `kiln.yml`, production workflows and Fastfile |
 | `kiln add [path]` | Add a project |
 | `kiln workflow new [NAME] [--on BRANCHES] [--from ID]` | Add a workflow file that builds when those branches move |
 | `kiln workflow list` | Each workflow and what starts it |
