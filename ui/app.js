@@ -70,7 +70,7 @@ function h(tag, attrs = {}, ...children) {
     else if (key === 'class') el.className = value;
     else el.setAttribute(key, value === true ? '' : value);
   }
-  for (const child of children.flat()) {
+  for (const child of children.flat(Infinity)) {
     if (child === undefined || child === null || child === false) continue;
     el.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
@@ -749,7 +749,26 @@ function workflowView(project, pipeline, branches, loadingBranches) {
       h('dt', {}, 'Files kept'),
       h('dd', {}, pipeline.artifacts.length ? pipeline.artifacts.map((a) => h('code', {}, a)) : 'None'),
       h('dt', {}, 'Secrets'),
-      h('dd', {}, pipeline.secrets.length ? pipeline.secrets.map((a) => h('code', {}, a)) : 'None'),
+      h(
+        'dd',
+        {},
+        pipeline.secrets.length
+          ? h(
+              'ul',
+              { class: 'workflow-secrets' },
+              pipeline.secrets.map((name) => {
+                const set = project.secrets.find((s) => s.name === name)?.set;
+                return h(
+                  'li',
+                  {},
+                  h('a', { href: `#/p/${project.id}/secrets` }, h('code', {}, name)),
+                  ' ',
+                  h('span', { class: `secret-state ${set ? 'set' : 'missing'}` }, set ? '✓ added' : '✗ missing'),
+                );
+              }),
+            )
+          : 'None',
+      ),
       h('dt', {}, 'Time limit'),
       h('dd', {}, `${pipeline.timeoutMinutes} minutes`),
       h('dt', {}, 'Defined in'),
@@ -1602,96 +1621,203 @@ function uploadKeyCard(project) {
   );
 }
 
-function otherSecretRow(project, secret) {
-  const row = h('div', { class: 'secret-row' });
-  const stateText = secret.set ? `Added ${ago(secret.updatedAt)}` : secret.optional ? 'Optional' : 'Not added yet';
-  const fill = () => {
-    const value = h(secret.hidden ? 'input' : 'textarea', {
-      type: secret.hidden ? 'password' : undefined,
-      'aria-label': `Value for ${secret.label}`,
-      spellcheck: 'false',
-      autocomplete: 'off',
-    });
-    row.append(
-      h(
-        'form',
-        {
-          onsubmit: async (e) => {
-            e.preventDefault();
-            try {
-              await saveSecret(project, secret.name, value.value);
-              toast(`Saved ${secret.label}.`);
-              route(true);
-            } catch (err) {
-              toast(err.message);
-            }
-          },
-        },
-        value,
-        h('div', { class: 'form-row' }, h('button', { class: 'primary', type: 'submit' }, 'Save')),
-      ),
-    );
-    value.focus();
+const SECRET_FILES = {
+  p8: {
+    label: 'Drop the new .p8 key here',
+    accept: '.p8',
+    check: (text) => {
+      if (!/-----BEGIN PRIVATE KEY-----/.test(text)) throw new Error('That doesn’t look like an App Store Connect .p8 key.');
+      return text.trim();
+    },
+  },
+  json: {
+    label: 'Drop the new service account .json here',
+    accept: '.json,application/json',
+    check: (text) => {
+      let key;
+      try {
+        key = JSON.parse(text);
+      } catch {
+        throw new Error('That file isn’t JSON.');
+      }
+      if (key.type !== 'service_account' || !key.client_email) throw new Error('That isn’t a Google service account key.');
+      return text.trim();
+    },
+  },
+  keystore: { label: 'Drop the new .jks or .keystore here', accept: '.jks,.keystore', binary: true, check: (base64) => base64 },
+};
+
+function secretEditor(project, secret, onDone) {
+  const close = (saved) => onDone(saved);
+  const save = async (value) => {
+    await saveSecret(project, secret.name, value);
+    toast(`${secret.set ? 'Replaced' : 'Added'} ${secret.name}.`);
+    close(true);
   };
-  row.append(
+  const cancel = h('button', { type: 'button', class: 'quiet', onclick: () => close(false) }, 'Cancel');
+  const file = SECRET_FILES[secret.file];
+  if (file) {
+    return h(
+      'div',
+      { class: 'secret-editor' },
+      dropZone({
+        label: file.label,
+        hint: secret.set ? 'or press to choose it. It replaces the saved one.' : 'or press to choose it.',
+        accept: file.accept,
+        binary: file.binary,
+        onFile: async (_name, content) => save(file.check(content)),
+      }),
+      secret.file === 'keystore' ? h('p', { class: 'sub' }, 'If the new key store has a different password or alias, replace those too.') : null,
+      h('div', { class: 'form-row' }, cancel),
+    );
+  }
+  const multiline = secret.label === secret.name && !secret.hidden;
+  const value = h(multiline ? 'textarea' : 'input', {
+    type: multiline ? undefined : secret.hidden ? 'password' : 'text',
+    class: 'mono',
+    'aria-label': `New value for ${secret.name}`,
+    placeholder: secret.set ? `Paste a new ${secret.label} to replace the saved one` : `Paste the ${secret.label}`,
+    spellcheck: 'false',
+    autocomplete: 'off',
+  });
+  const form = h(
+    'form',
+    {
+      class: 'secret-editor',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if (!value.value.trim()) return value.focus();
+        try {
+          await save(value.value.trim());
+        } catch (err) {
+          toast(err.message);
+        }
+      },
+    },
+    value,
+    h('div', { class: 'form-row' }, h('button', { class: 'primary', type: 'submit' }, secret.set ? 'Replace' : 'Add'), cancel),
+  );
+  queueMicrotask(() => value.focus());
+  return form;
+}
+
+function secretState(secret) {
+  if (secret.set) return h('span', { class: 'secret-state set' }, h('span', { 'aria-hidden': 'true' }, '✓ '), `Added ${ago(secret.updatedAt)}`);
+  if (!secret.required) return h('span', { class: 'secret-state' }, 'Optional, not added');
+  return h('span', { class: 'secret-state missing' }, h('span', { 'aria-hidden': 'true' }, '✗ '), 'Missing');
+}
+
+function secretRow(project, secret) {
+  const row = h('li', { class: 'secret-item', id: `secret-${secret.name}` });
+  const editorSlot = h('div', { class: 'secret-edit-slot' });
+  const actionButton = h(
+    'button',
+    {
+      type: 'button',
+      'aria-label': `${secret.set ? 'Replace' : 'Add'} ${secret.name}`,
+      onclick: () => {
+        actionButton.disabled = true;
+        fill(
+          editorSlot,
+          secretEditor(project, secret, (saved) => {
+            if (saved) return route(true);
+            fill(editorSlot);
+            actionButton.disabled = false;
+            actionButton.focus();
+          }),
+        );
+      },
+    },
+    secret.set ? 'Replace' : 'Add',
+  );
+  const usedBy = secret.usedBy?.length
+    ? h('span', {}, 'Used by ', secret.usedBy.map((w, i) => [i ? ', ' : '', h('a', { href: `#/p/${project.id}/w/${encodeURIComponent(w.id)}` }, w.title)]))
+    : h('span', {}, secret.name === 'GITHUB_TOKEN' ? 'Used by Kiln to mark your commits' : 'Not used by any workflow');
+  fill(
+    row,
     h(
       'div',
-      {},
-      h('div', { class: 'name' }, secret.label),
-      h('div', { class: 'state sub' }, secret.help, secret.link ? [' ', h('a', { href: secret.link, target: '_blank', rel: 'noopener' }, 'Open ↗')] : null),
-      h('div', { class: `state${!secret.set && secret.required ? ' missing' : ''}` }, stateText),
+      { class: 'secret-main' },
+      h('div', { class: 'secret-name' }, h('code', {}, secret.name), secret.set ? h('span', { class: 'secret-hidden' }, 'value hidden') : null),
+      secret.label !== secret.name ? h('div', { class: 'secret-label' }, secret.label) : null,
+      h('div', { class: 'sub' }, secret.help, secret.link ? [' ', h('a', { href: secret.link, target: '_blank', rel: 'noopener' }, 'Where to get it ↗')] : null),
+      h('div', { class: 'sub secret-used' }, usedBy),
     ),
+    h('div', { class: 'secret-side' }, secretState(secret)),
     h(
       'div',
-      { class: 'actions' },
-      h('button', { type: 'button', onclick: (e) => ((e.currentTarget.disabled = true), fill()) }, secret.set ? 'Replace' : 'Add'),
+      { class: 'secret-actions' },
+      actionButton,
       secret.set
         ? h(
             'button',
             {
               type: 'button',
               class: 'danger',
+              'aria-label': `Remove ${secret.name}`,
               onclick: async () => {
-                if (!confirm(`Remove ${secret.label}? Builds that need it will fail until it's added again.`)) return;
-                await api(`/projects/${project.id}/secrets/${secret.name}`, { method: 'DELETE' });
-                route(true);
+                const uses = secret.usedBy?.length ? ` ${secret.usedBy.map((w) => w.title).join(', ')} won’t run until it’s added again.` : '';
+                if (!confirm(`Remove ${secret.name} from your Keychain?${uses}`)) return;
+                try {
+                  await api(`/projects/${project.id}/secrets/${secret.name}`, { method: 'DELETE' });
+                  toast(`Removed ${secret.name}.`);
+                  route(true);
+                } catch (err) {
+                  toast(err.message);
+                }
               },
             },
             'Remove',
           )
         : null,
     ),
+    editorSlot,
   );
   return row;
 }
 
+function setupGroup(title, names, project, card) {
+  const secrets = names.map((n) => project.secrets.find((s) => s.name === n)).filter(Boolean);
+  const ready = secrets.every((s) => s.set);
+  return h(
+    'details',
+    { class: 'setup-group', open: !ready },
+    h('summary', {}, h('span', { class: 'setup-title' }, title), h('span', { class: `secret-state ${ready ? 'set' : 'missing'}` }, ready ? '✓ Ready' : `${secrets.filter((s) => !s.set).length} missing`)),
+    card,
+  );
+}
+
 function secretsView(project) {
   const has = (name) => project.secrets.some((s) => s.name === name && s.required);
-  const grouped = new Set([
-    'ASC_KEY_P8', 'ASC_KEY_ID', 'ASC_ISSUER_ID', 'PLAY_JSON_KEY',
-    'ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD',
-  ]);
-  const others = project.secrets.filter((s) => !grouped.has(s.name) || !s.required);
-  const missing = project.secrets.filter((s) => s.required && !s.set).length;
+  const missing = project.secrets.filter((s) => s.required && !s.set);
+  const ordered = [...project.secrets].sort((a, b) => Number(b.required) - Number(a.required) || a.name.localeCompare(b.name));
+  const groups = [
+    has('ASC_KEY_P8') ? setupGroup('App Store Connect', ['ASC_KEY_P8', 'ASC_KEY_ID', 'ASC_ISSUER_ID'], project, appStoreCard(project)) : null,
+    has('PLAY_JSON_KEY') ? setupGroup('Google Play', ['PLAY_JSON_KEY'], project, playCard(project)) : null,
+    has('ANDROID_KEYSTORE_B64')
+      ? setupGroup('Android upload key', ['ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'], project, uploadKeyCard(project))
+      : null,
+  ].filter(Boolean);
   return h(
     'section',
     {},
     h(
       'p',
-      { class: `note${missing ? ' warn' : ''}` },
-      missing
-        ? `${missing} ${missing === 1 ? 'key is' : 'keys are'} still needed before the builds can run. `
-        : 'Every key this project needs is added. ',
-      `Keys are kept in your ${state.secretsKind ?? 'Keychain'} and handed to a build only while it runs. Kiln never shows them again, and hides them in logs.`,
+      { class: 'lede' },
+      `Kept in your ${state.secretsKind ?? 'Keychain'}. A build gets them only while it runs, and its log shows the name, like [ASC_KEY_ID], instead of the value. Kiln never shows a saved value again.`,
     ),
-    h(
-      'div',
-      { class: 'key-cards' },
-      has('ASC_KEY_P8') ? appStoreCard(project) : null,
-      has('PLAY_JSON_KEY') ? playCard(project) : null,
-      has('ANDROID_KEYSTORE_B64') ? uploadKeyCard(project) : null,
-    ),
-    others.length ? [h('h2', {}, 'Other keys'), h('div', { class: 'panel' }, others.map((s) => otherSecretRow(project, s)))] : null,
+    missing.length
+      ? h(
+          'div',
+          { class: 'note warn', role: 'status' },
+          `${missing.length} ${missing.length === 1 ? 'secret is' : 'secrets are'} still needed: `,
+          missing.map((s, i) => [i ? ', ' : '', h('code', {}, s.name)]),
+          '. Workflows that use them won’t start until they’re added.',
+        )
+      : null,
+    h('h2', {}, `${project.secrets.length} secrets`),
+    h('ul', { class: 'secret-list', 'aria-label': 'Secrets' }, ordered.map((s) => secretRow(project, s))),
+    groups.length ? [h('h2', {}, 'Set up and test the store keys'), h('div', { class: 'setup-groups' }, groups)] : null,
   );
 }
 

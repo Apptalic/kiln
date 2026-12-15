@@ -419,7 +419,7 @@ export class Runner extends EventEmitter {
           `Add ${missing.length > 1 ? 'them' : 'it'} under Secrets, or run: kiln secret set ${missing[0]}`,
       );
     }
-    const mask = createMasker(Object.values(values));
+    const mask = createMasker(values);
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       ...pipeline.env,

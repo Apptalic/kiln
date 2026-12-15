@@ -10,6 +10,12 @@
   - The floating bar at the bottom of the page is gone.
 - A **Runs** page lists every run of the project.
 - A "Skip to content" link, page titles that name the section, and arrow keys in every menu.
+- **A Secrets page that lists every secret.**
+  - Each row shows the secret's name, what it is, which workflows use it, and whether it's added. Saved values are never shown.
+  - **Add**, **Replace** and **Remove** work on each row. Replacing a key file means dropping in the new file.
+  - The guided App Store, Google Play and upload-key setup, with Test connection, moves into sections below that open by themselves when something is missing.
+- A workflow's page lists its secrets, each marked added or missing.
+- Build logs show the secret's name in place of its value, like `[ASC_KEY_ID]`, so you can see which one was used.
 
 ## 0.12.0
 
