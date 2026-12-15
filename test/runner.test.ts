@@ -53,10 +53,10 @@ async function finished(runner: Runner, id: number): Promise<RunRecord> {
   });
 }
 
-test('masks secrets, including lines of multi-line ones', () => {
-  const mask = createMasker(['s3cr3t-value', 'line-one-of-key\nline-two-of-key', 'ab']);
-  assert.equal(mask('token=s3cr3t-value done'), 'token=•••• done');
-  assert.equal(mask('line-two-of-key'), '••••');
+test('hides secrets behind their names, including lines of multi-line ones', () => {
+  const mask = createMasker({ API_TOKEN: 's3cr3t-value', SIGNING_KEY: 'line-one-of-key\nline-two-of-key', SHORT: 'ab' });
+  assert.equal(mask('token=s3cr3t-value done'), 'token=[API_TOKEN] done');
+  assert.equal(mask('line-two-of-key'), '[SIGNING_KEY]');
   assert.equal(mask('ab stays, too short to hide'), 'ab stays, too short to hide');
 });
 
@@ -96,7 +96,7 @@ test('runs each step in a clean clone, keeps artifacts, and hides secrets', asyn
   assert.match(run.commit ?? '', /^[0-9a-f]{40}$/);
   const log = readFileSync(runner.logPath(run.id), 'utf8');
   assert.match(log, /hello from [0-9a-f]{7}/);
-  assert.match(log, /token is ••••/);
+  assert.match(log, /token is \[API_TOKEN\]/);
   assert.doesNotMatch(log, /super-secret-123/);
   assert.deepEqual(run.artifacts, ['app.txt']);
   assert.ok(existsSync(join(runner.artifactsDir(run.id), 'app.txt')));

@@ -118,6 +118,9 @@ test('setup writes kiln.yml and the Fastfile, and adds the project once', async 
   const detail = await call(`/api/projects/${done.json.project.id}`);
   const p8 = detail.json.secrets.find((s: { name: string }) => s.name === 'ASC_KEY_P8');
   assert.equal(p8.file, 'p8');
+  assert.deepEqual(p8.usedBy.map((w: { id: string }) => w.id), ['ios-beta', 'ios-release']);
+  const github = detail.json.secrets.find((s: { name: string }) => s.name === 'GITHUB_TOKEN');
+  assert.deepEqual(github.usedBy, []);
   assert.match(p8.help, /Admin/);
   assert.equal(detail.json.app.bundleId, 'com.example.lumen');
 });

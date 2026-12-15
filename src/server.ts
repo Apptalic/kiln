@@ -178,7 +178,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
   async function projectDetail(id: number) {
     const project = store.project(id);
     if (!project) throw new HttpError(404, 'No such project.');
-    let pipelines: unknown[] = [];
+    let pipelines: { id: string; title: string; secrets: string[] }[] = [];
     let error: string | undefined;
     let blocked: { explanation: string; nodePath: string } | undefined;
     let required: string[] = [];
@@ -226,6 +226,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         optional: name === 'GITHUB_TOKEN' && !required.includes(name),
         set: saved.some((s) => s.name === name),
         updatedAt: saved.find((s) => s.name === name)?.updatedAt,
+        usedBy: pipelines.filter((p) => p.secrets.includes(name)).map((p) => ({ id: p.id, title: p.title })),
       })),
       runs: store.runs({ projectId: id, limit: 30 }),
     };

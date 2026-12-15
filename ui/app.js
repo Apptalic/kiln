@@ -2,7 +2,14 @@
 // added as text, never as HTML.
 
 const main = document.getElementById('main');
-const nav = document.getElementById('projects');
+const shell = document.querySelector('.shell');
+const sidebar = document.getElementById('sidebar');
+const sidenav = document.getElementById('sidenav');
+const navToggle = document.getElementById('nav-toggle');
+const projectSwitch = document.getElementById('project-switch');
+const topActions = document.getElementById('top-actions');
+const scrim = document.getElementById('scrim');
+const contentArea = document.querySelector('.content');
 
 const STATUS = {
   queued: ['◷', 'Queued'],
@@ -27,6 +34,10 @@ const ICONS = {
   idle: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   chevronUp: '<path d="m6 15 6-6 6 6"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4.5V9H8"/><path d="M12 8v4.2l2.8 1.8"/>',
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M9.5 4v16"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
 };
 
 function icon(name, size = 18) {
@@ -59,7 +70,7 @@ function h(tag, attrs = {}, ...children) {
     else if (key === 'class') el.className = value;
     else el.setAttribute(key, value === true ? '' : value);
   }
-  for (const child of children.flat()) {
+  for (const child of children.flat(Infinity)) {
     if (child === undefined || child === null || child === false) continue;
     el.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
@@ -124,39 +135,10 @@ function shortSha(sha) {
   return sha ? sha.slice(0, 7) : '';
 }
 
-function renderNav() {
-  const route = location.hash;
-  fill(nav, 
-    ...state.projects.map((project) => {
-      const href = `#/p/${project.id}`;
-      const last = project.lastRun;
-      return h(
-        'a',
-        {
-          class: 'project-link',
-          href,
-          'aria-current': route.startsWith(href) || (last && route === `#/run/${last.id}`) ? 'page' : false,
-        },
-        h('span', { class: 'name' }, project.name),
-        last ? status(last) : null,
-        h(
-          'span',
-          { class: 'sub' },
-          !last
-            ? 'No runs yet'
-            : last.status === 'running'
-              ? `${last.pipeline} · started ${ago(last.startedAt ?? last.queuedAt)}`
-              : `${last.pipeline} · ${ago(last.finishedAt ?? last.queuedAt)}`,
-        ),
-      );
-    }),
-  );
-}
-
 async function loadState() {
   state = await api('/state');
   renderNav();
-  renderDock();
+  renderTopActions();
 }
 
 function scheduleRefresh() {
@@ -240,39 +222,176 @@ function privacyCard(explanation) {
 
 // ---- The floating bar -----------------------------------------------------
 
-const dock = h('nav', { class: 'dock', 'aria-label': 'Kiln' });
-document.body.append(dock);
-let dockMenu;
-let dockTimer;
-
 function clock(iso) {
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
   const m = Math.floor(seconds / 60);
   return `${m}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-function closeDockMenu() {
-  dockMenu?.remove();
-  dockMenu = undefined;
-  dock.querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false');
+// ---- Navigation: top bar, sidebar, menus ---------------------------------
+
+const NAV_KEY = 'kiln.nav';
+const narrow = window.matchMedia('(max-width: 760px)');
+let navProjectId;
+let openMenu;
+let buildTimer;
+let navStale = false;
+
+function closeMenu(focusButton = false) {
+  if (!openMenu) return;
+  const { menu, button } = openMenu;
+  openMenu = undefined;
+  menu.remove();
+  button.setAttribute('aria-expanded', 'false');
+  if (focusButton) button.focus();
+  else if (navStale) {
+    navStale = false;
+    renderNav();
+    renderTopActions();
+  }
+}
+
+function menuKeys(menu) {
+  menu.addEventListener('keydown', (event) => {
+    const items = [...menu.querySelectorAll('[role="menuitem"]')];
+    const index = items.indexOf(document.activeElement);
+    if (event.key === 'ArrowDown') items[(index + 1) % items.length].focus();
+    else if (event.key === 'ArrowUp') items[(index - 1 + items.length) % items.length].focus();
+    else if (event.key === 'Home') items[0].focus();
+    else if (event.key === 'End') items.at(-1).focus();
+    else return;
+    event.preventDefault();
+  });
+}
+
+function toggleMenu(button, build) {
+  if (openMenu?.button === button) return closeMenu();
+  closeMenu();
+  closeWorkflowMenu();
+  const menu = build();
+  menuKeys(menu);
+  button.parentElement.append(menu);
+  button.setAttribute('aria-expanded', 'true');
+  openMenu = { menu, button };
+  (menu.querySelector('[aria-current="true"]') ?? menu.querySelector('[role="menuitem"]'))?.focus();
+}
+
+document.addEventListener('click', (event) => {
+  if (openMenu && !openMenu.menu.contains(event.target) && !openMenu.button.contains(event.target)) closeMenu();
+});
+
+function menuItem({ label, sub, glyph, mark, current, onclick }) {
+  return h(
+    'button',
+    { type: 'button', role: 'menuitem', class: 'menu-item', 'aria-current': current ? 'true' : false, onclick },
+    glyph ? icon(glyph, 16) : h('span', { class: 'menu-mark', 'aria-hidden': 'true' }, mark ?? (current ? '✓' : '')),
+    h('span', { class: 'menu-text' }, h('span', { class: 'menu-title' }, label), sub ? h('span', { class: 'sub' }, sub) : null),
+  );
+}
+
+function lastRunText(project) {
+  const last = project.lastRun;
+  if (!last) return 'No runs yet';
+  return last.status === 'running'
+    ? `${last.pipeline} · started ${ago(last.startedAt ?? last.queuedAt)}`
+    : `${last.pipeline} · ${ago(last.finishedAt ?? last.queuedAt)}`;
+}
+
+function navSection(hash) {
+  if (/^#\/p\/\d+\/runs$/.test(hash) || /^#\/run\//.test(hash)) return 'runs';
+  const tab = hash.match(/^#\/p\/\d+\/(secrets|settings)$/);
+  if (tab) return tab[1];
+  if (/^#\/p\/\d+/.test(hash)) return 'workflows';
+  if (hash === '#/add') return 'add';
+  if (hash === '#/doctor') return 'doctor';
+  return undefined;
+}
+
+function renderNav() {
+  const hash = location.hash;
+  const section = navSection(hash);
+  const project = state.projects.find((p) => p.id === navProjectId) ?? state.projects[0];
+  const inProject = Boolean(project) && /^#\/(p|run)\//.test(hash);
+  const link = (href, glyph, label, current) =>
+    h('a', { class: 'nav-link', href, 'aria-current': current ? 'page' : false, 'data-tip': label }, icon(glyph), h('span', { class: 'nav-label' }, label));
+  fill(
+    sidenav,
+    project
+      ? h(
+          'div',
+          { class: 'nav-group' },
+          h('p', { class: 'nav-heading' }, project.name),
+          link(`#/p/${project.id}`, 'list', 'Workflows', inProject && section === 'workflows'),
+          link(`#/p/${project.id}/runs`, 'history', 'Runs', inProject && section === 'runs'),
+          link(`#/p/${project.id}/secrets`, 'key', 'Secrets', inProject && section === 'secrets'),
+          link(`#/p/${project.id}/settings`, 'gear', 'Settings', inProject && section === 'settings'),
+        )
+      : null,
+    h(
+      'div',
+      { class: 'nav-group' },
+      h('p', { class: 'nav-heading' }, 'Kiln'),
+      link('#/add', 'plus', 'Add project', section === 'add'),
+      link('#/doctor', 'mac', 'Check my Mac', section === 'doctor'),
+    ),
+  );
+  renderProjectSwitch(inProject ? project : undefined);
+}
+
+function renderProjectSwitch(project) {
+  if (openMenu && projectSwitch.contains(openMenu.button)) return void (navStale = true);
+  if (!state.projects.length) return fill(projectSwitch);
+  const button = h(
+    'button',
+    { type: 'button', class: 'project-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': project ? `Project: ${project.name}. Switch project` : 'Choose a project' },
+    h('span', { class: 'project-button-name' }, project ? project.name : 'Projects'),
+    icon('chevronDown', 16),
+  );
+  button.addEventListener('click', () =>
+    toggleMenu(button, () =>
+      h(
+        'div',
+        { class: 'menu', role: 'menu', 'aria-label': 'Projects' },
+        state.projects.map((p) =>
+          menuItem({
+            label: p.name,
+            sub: [p.lastRun ? status(p.lastRun) : null, ' ', lastRunText(p)],
+            current: p.id === project?.id,
+            onclick: () => {
+              closeMenu();
+              location.hash = `#/p/${p.id}`;
+            },
+          }),
+        ),
+        h('div', { class: 'menu-rule', role: 'separator' }),
+        menuItem({
+          label: 'Add project',
+          mark: '+',
+          onclick: () => {
+            closeMenu();
+            location.hash = '#/add';
+          },
+        }),
+      ),
+    ),
+  );
+  fill(projectSwitch, button);
 }
 
 function runMenu(button) {
-  if (dockMenu) return closeDockMenu();
   const project = currentProject;
-  button.setAttribute('aria-expanded', 'true');
-  dockMenu = h(
-    'div',
-    { class: 'dock-menu', role: 'menu' },
-    h('p', { class: 'dock-menu-title' }, `Run ${project.name}`),
-    project.pipelines.map((pipeline) =>
-      h(
-        'button',
-        {
-          type: 'button',
-          role: 'menuitem',
+  toggleMenu(button, () =>
+    h(
+      'div',
+      { class: 'menu menu-end', role: 'menu', 'aria-label': `Run a workflow for ${project.name}` },
+      h('p', { class: 'menu-heading' }, 'Run a workflow'),
+      project.pipelines.map((pipeline) =>
+        menuItem({
+          label: pipeline.title,
+          sub: pipeline.watch ?? 'current branch',
+          glyph: 'play',
           onclick: async () => {
-            closeDockMenu();
+            closeMenu();
             try {
               const run = await api(`/projects/${project.id}/runs`, { method: 'POST', body: { pipeline: pipeline.id, branch: pipeline.watch } });
               location.hash = `#/run/${run.id}`;
@@ -280,65 +399,98 @@ function runMenu(button) {
               toast(e.message);
             }
           },
-        },
-        icon('play', 16),
-        h('span', {}, pipeline.title),
-        h('span', { class: 'sub' }, pipeline.watch ?? 'current branch'),
+        }),
       ),
     ),
   );
-  dock.append(dockMenu);
-  dockMenu.querySelector('button')?.focus();
 }
 
-document.addEventListener('click', (event) => {
-  if (dockMenu && !dock.contains(event.target)) closeDockMenu();
-});
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && dockMenu) {
-    const opener = dock.querySelector('[aria-expanded="true"]');
-    closeDockMenu();
-    opener?.focus();
-  }
-});
-
-function renderDock() {
-  closeDockMenu();
-  clearInterval(dockTimer);
+function renderTopActions() {
+  if (openMenu && topActions.contains(openMenu.button)) return void (navStale = true);
+  clearInterval(buildTimer);
   const active = state.projects.map((p) => p.lastRun).find((r) => r && r.id === state.activeRunId);
-  const project = active && state.projects.find((p) => p.lastRun?.id === active.id);
-  const tip = (el, text) => {
-    el.dataset.tip = text;
-    el.setAttribute('aria-label', text);
-    return el;
-  };
-  let statusPart;
+  const building = active && state.projects.find((p) => p.lastRun?.id === active.id);
+  let buildLink = null;
   if (active) {
-    const describe = () => `Building ${project.name} · ${active.pipeline} · ${clock(active.startedAt ?? active.queuedAt)}. Open the log`;
-    statusPart = tip(h('a', { class: 'dock-button busy', href: `#/run/${active.id}` }, icon('hammer')), describe());
-    dockTimer = setInterval(() => tip(statusPart, describe()), 1000);
-  } else {
-    statusPart = tip(h('span', { class: 'dock-button idle', role: 'img' }, icon('idle')), 'Idle: no build is running');
+    const time = h('span', { class: 'build-time' });
+    const tick = () => (time.textContent = clock(active.startedAt ?? active.queuedAt));
+    tick();
+    buildTimer = setInterval(tick, 1000);
+    buildLink = h(
+      'a',
+      { class: 'build-link', href: `#/run/${active.id}`, title: `Open the log for ${building.name} · ${active.pipeline}` },
+      icon('hammer', 16),
+      h('span', { class: 'build-text' }, 'Building ', h('strong', {}, building.name), ` · ${active.pipeline}`),
+      time,
+    );
   }
-
-  const route = location.hash;
-  const onProject = /^#\/p\/\d+/.test(route) && currentProject?.pipelines?.length;
-  const link = (href, glyph, text, current) =>
-    tip(h('a', { class: 'dock-button', href, 'aria-current': current ? 'page' : false }, icon(glyph)), text);
-  fill(
-    dock,
-    statusPart,
-    h('span', { class: 'dock-divider', 'aria-hidden': 'true' }),
-    onProject
-      ? tip(
-          h('button', { type: 'button', class: 'dock-button run', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => runMenu(e.currentTarget) }, icon('play')),
-          `Run a workflow for ${currentProject.name}`,
-        )
-      : null,
-    link('#/add', 'plus', 'Add project: from this Mac or from GitHub', route === '#/add'),
-    link('#/doctor', 'mac', 'Check my Mac: tools, disk space and folder access', route === '#/doctor'),
-  );
+  const canRun = /^#\/p\/\d+/.test(location.hash) && currentProject?.pipelines?.length;
+  const runButton = canRun
+    ? h(
+        'button',
+        { type: 'button', class: 'primary run-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => runMenu(e.currentTarget) },
+        icon('play', 16),
+        h('span', { class: 'run-label' }, 'Run'),
+      )
+    : null;
+  fill(topActions, buildLink, runButton ? h('div', { class: 'menu-anchor' }, runButton) : null);
 }
+
+function syncSidebar() {
+  const collapsed = shell.dataset.nav === 'collapsed';
+  const drawerOpen = shell.dataset.drawer === 'open';
+  const expanded = narrow.matches ? drawerOpen : !collapsed;
+  const label = narrow.matches ? (drawerOpen ? 'Close the menu' : 'Open the menu') : collapsed ? 'Expand the sidebar' : 'Collapse the sidebar';
+  navToggle.setAttribute('aria-expanded', String(expanded));
+  navToggle.setAttribute('aria-label', label);
+  navToggle.title = `${label} ( [ )`;
+  fill(navToggle, icon(narrow.matches ? 'menu' : 'sidebar', 20));
+  sidebar.inert = narrow.matches && !drawerOpen;
+  contentArea.inert = narrow.matches && drawerOpen;
+  scrim.hidden = !(narrow.matches && drawerOpen);
+}
+
+function setCollapsed(collapsed) {
+  shell.dataset.nav = collapsed ? 'collapsed' : 'expanded';
+  remember(NAV_KEY, shell.dataset.nav);
+  syncSidebar();
+}
+
+function setDrawer(open, { focus = true } = {}) {
+  if ((shell.dataset.drawer === 'open') === open) return;
+  shell.dataset.drawer = open ? 'open' : 'closed';
+  syncSidebar();
+  if (!focus) return;
+  if (open) (sidenav.querySelector('[aria-current="page"]') ?? sidenav.querySelector('a'))?.focus();
+  else navToggle.focus();
+}
+
+function toggleSidebar() {
+  if (narrow.matches) setDrawer(shell.dataset.drawer !== 'open');
+  else setCollapsed(shell.dataset.nav !== 'collapsed');
+}
+
+shell.dataset.nav = remembered(NAV_KEY) === 'collapsed' ? 'collapsed' : 'expanded';
+navToggle.addEventListener('click', toggleSidebar);
+scrim.addEventListener('click', () => setDrawer(false));
+narrow.addEventListener('change', () => {
+  shell.dataset.drawer = 'closed';
+  syncSidebar();
+});
+document.getElementById('skip').addEventListener('click', () => main.focus());
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    if (openMenu) closeMenu(true);
+    else if (shell.dataset.drawer === 'open') setDrawer(false);
+    return;
+  }
+  const typing = event.target.closest?.('input, textarea, select, [contenteditable="true"]');
+  if (event.key === '[' && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault();
+    toggleSidebar();
+  }
+});
+syncSidebar();
 
 // ---- Views ---------------------------------------------------------------
 
@@ -597,7 +749,26 @@ function workflowView(project, pipeline, branches, loadingBranches) {
       h('dt', {}, 'Files kept'),
       h('dd', {}, pipeline.artifacts.length ? pipeline.artifacts.map((a) => h('code', {}, a)) : 'None'),
       h('dt', {}, 'Secrets'),
-      h('dd', {}, pipeline.secrets.length ? pipeline.secrets.map((a) => h('code', {}, a)) : 'None'),
+      h(
+        'dd',
+        {},
+        pipeline.secrets.length
+          ? h(
+              'ul',
+              { class: 'workflow-secrets' },
+              pipeline.secrets.map((name) => {
+                const set = project.secrets.find((s) => s.name === name)?.set;
+                return h(
+                  'li',
+                  {},
+                  h('a', { href: `#/p/${project.id}/secrets` }, h('code', {}, name)),
+                  ' ',
+                  h('span', { class: `secret-state ${set ? 'set' : 'missing'}` }, set ? '✓ added' : '✗ missing'),
+                );
+              }),
+            )
+          : 'None',
+      ),
       h('dt', {}, 'Time limit'),
       h('dd', {}, `${pipeline.timeoutMinutes} minutes`),
       h('dt', {}, 'Defined in'),
@@ -1450,96 +1621,203 @@ function uploadKeyCard(project) {
   );
 }
 
-function otherSecretRow(project, secret) {
-  const row = h('div', { class: 'secret-row' });
-  const stateText = secret.set ? `Added ${ago(secret.updatedAt)}` : secret.optional ? 'Optional' : 'Not added yet';
-  const fill = () => {
-    const value = h(secret.hidden ? 'input' : 'textarea', {
-      type: secret.hidden ? 'password' : undefined,
-      'aria-label': `Value for ${secret.label}`,
-      spellcheck: 'false',
-      autocomplete: 'off',
-    });
-    row.append(
-      h(
-        'form',
-        {
-          onsubmit: async (e) => {
-            e.preventDefault();
-            try {
-              await saveSecret(project, secret.name, value.value);
-              toast(`Saved ${secret.label}.`);
-              route(true);
-            } catch (err) {
-              toast(err.message);
-            }
-          },
-        },
-        value,
-        h('div', { class: 'form-row' }, h('button', { class: 'primary', type: 'submit' }, 'Save')),
-      ),
-    );
-    value.focus();
+const SECRET_FILES = {
+  p8: {
+    label: 'Drop the new .p8 key here',
+    accept: '.p8',
+    check: (text) => {
+      if (!/-----BEGIN PRIVATE KEY-----/.test(text)) throw new Error('That doesn’t look like an App Store Connect .p8 key.');
+      return text.trim();
+    },
+  },
+  json: {
+    label: 'Drop the new service account .json here',
+    accept: '.json,application/json',
+    check: (text) => {
+      let key;
+      try {
+        key = JSON.parse(text);
+      } catch {
+        throw new Error('That file isn’t JSON.');
+      }
+      if (key.type !== 'service_account' || !key.client_email) throw new Error('That isn’t a Google service account key.');
+      return text.trim();
+    },
+  },
+  keystore: { label: 'Drop the new .jks or .keystore here', accept: '.jks,.keystore', binary: true, check: (base64) => base64 },
+};
+
+function secretEditor(project, secret, onDone) {
+  const close = (saved) => onDone(saved);
+  const save = async (value) => {
+    await saveSecret(project, secret.name, value);
+    toast(`${secret.set ? 'Replaced' : 'Added'} ${secret.name}.`);
+    close(true);
   };
-  row.append(
+  const cancel = h('button', { type: 'button', class: 'quiet', onclick: () => close(false) }, 'Cancel');
+  const file = SECRET_FILES[secret.file];
+  if (file) {
+    return h(
+      'div',
+      { class: 'secret-editor' },
+      dropZone({
+        label: file.label,
+        hint: secret.set ? 'or press to choose it. It replaces the saved one.' : 'or press to choose it.',
+        accept: file.accept,
+        binary: file.binary,
+        onFile: async (_name, content) => save(file.check(content)),
+      }),
+      secret.file === 'keystore' ? h('p', { class: 'sub' }, 'If the new key store has a different password or alias, replace those too.') : null,
+      h('div', { class: 'form-row' }, cancel),
+    );
+  }
+  const multiline = secret.label === secret.name && !secret.hidden;
+  const value = h(multiline ? 'textarea' : 'input', {
+    type: multiline ? undefined : secret.hidden ? 'password' : 'text',
+    class: 'mono',
+    'aria-label': `New value for ${secret.name}`,
+    placeholder: secret.set ? `Paste a new ${secret.label} to replace the saved one` : `Paste the ${secret.label}`,
+    spellcheck: 'false',
+    autocomplete: 'off',
+  });
+  const form = h(
+    'form',
+    {
+      class: 'secret-editor',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if (!value.value.trim()) return value.focus();
+        try {
+          await save(value.value.trim());
+        } catch (err) {
+          toast(err.message);
+        }
+      },
+    },
+    value,
+    h('div', { class: 'form-row' }, h('button', { class: 'primary', type: 'submit' }, secret.set ? 'Replace' : 'Add'), cancel),
+  );
+  queueMicrotask(() => value.focus());
+  return form;
+}
+
+function secretState(secret) {
+  if (secret.set) return h('span', { class: 'secret-state set' }, h('span', { 'aria-hidden': 'true' }, '✓ '), `Added ${ago(secret.updatedAt)}`);
+  if (!secret.required) return h('span', { class: 'secret-state' }, 'Optional, not added');
+  return h('span', { class: 'secret-state missing' }, h('span', { 'aria-hidden': 'true' }, '✗ '), 'Missing');
+}
+
+function secretRow(project, secret) {
+  const row = h('li', { class: 'secret-item', id: `secret-${secret.name}` });
+  const editorSlot = h('div', { class: 'secret-edit-slot' });
+  const actionButton = h(
+    'button',
+    {
+      type: 'button',
+      'aria-label': `${secret.set ? 'Replace' : 'Add'} ${secret.name}`,
+      onclick: () => {
+        actionButton.disabled = true;
+        fill(
+          editorSlot,
+          secretEditor(project, secret, (saved) => {
+            if (saved) return route(true);
+            fill(editorSlot);
+            actionButton.disabled = false;
+            actionButton.focus();
+          }),
+        );
+      },
+    },
+    secret.set ? 'Replace' : 'Add',
+  );
+  const usedBy = secret.usedBy?.length
+    ? h('span', {}, 'Used by ', secret.usedBy.map((w, i) => [i ? ', ' : '', h('a', { href: `#/p/${project.id}/w/${encodeURIComponent(w.id)}` }, w.title)]))
+    : h('span', {}, secret.name === 'GITHUB_TOKEN' ? 'Used by Kiln to mark your commits' : 'Not used by any workflow');
+  fill(
+    row,
     h(
       'div',
-      {},
-      h('div', { class: 'name' }, secret.label),
-      h('div', { class: 'state sub' }, secret.help, secret.link ? [' ', h('a', { href: secret.link, target: '_blank', rel: 'noopener' }, 'Open ↗')] : null),
-      h('div', { class: `state${!secret.set && secret.required ? ' missing' : ''}` }, stateText),
+      { class: 'secret-main' },
+      h('div', { class: 'secret-name' }, h('code', {}, secret.name), secret.set ? h('span', { class: 'secret-hidden' }, 'value hidden') : null),
+      secret.label !== secret.name ? h('div', { class: 'secret-label' }, secret.label) : null,
+      h('div', { class: 'sub' }, secret.help, secret.link ? [' ', h('a', { href: secret.link, target: '_blank', rel: 'noopener' }, 'Where to get it ↗')] : null),
+      h('div', { class: 'sub secret-used' }, usedBy),
     ),
+    h('div', { class: 'secret-side' }, secretState(secret)),
     h(
       'div',
-      { class: 'actions' },
-      h('button', { type: 'button', onclick: (e) => ((e.currentTarget.disabled = true), fill()) }, secret.set ? 'Replace' : 'Add'),
+      { class: 'secret-actions' },
+      actionButton,
       secret.set
         ? h(
             'button',
             {
               type: 'button',
               class: 'danger',
+              'aria-label': `Remove ${secret.name}`,
               onclick: async () => {
-                if (!confirm(`Remove ${secret.label}? Builds that need it will fail until it's added again.`)) return;
-                await api(`/projects/${project.id}/secrets/${secret.name}`, { method: 'DELETE' });
-                route(true);
+                const uses = secret.usedBy?.length ? ` ${secret.usedBy.map((w) => w.title).join(', ')} won’t run until it’s added again.` : '';
+                if (!confirm(`Remove ${secret.name} from your Keychain?${uses}`)) return;
+                try {
+                  await api(`/projects/${project.id}/secrets/${secret.name}`, { method: 'DELETE' });
+                  toast(`Removed ${secret.name}.`);
+                  route(true);
+                } catch (err) {
+                  toast(err.message);
+                }
               },
             },
             'Remove',
           )
         : null,
     ),
+    editorSlot,
   );
   return row;
 }
 
+function setupGroup(title, names, project, card) {
+  const secrets = names.map((n) => project.secrets.find((s) => s.name === n)).filter(Boolean);
+  const ready = secrets.every((s) => s.set);
+  return h(
+    'details',
+    { class: 'setup-group', open: !ready },
+    h('summary', {}, h('span', { class: 'setup-title' }, title), h('span', { class: `secret-state ${ready ? 'set' : 'missing'}` }, ready ? '✓ Ready' : `${secrets.filter((s) => !s.set).length} missing`)),
+    card,
+  );
+}
+
 function secretsView(project) {
   const has = (name) => project.secrets.some((s) => s.name === name && s.required);
-  const grouped = new Set([
-    'ASC_KEY_P8', 'ASC_KEY_ID', 'ASC_ISSUER_ID', 'PLAY_JSON_KEY',
-    'ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD',
-  ]);
-  const others = project.secrets.filter((s) => !grouped.has(s.name) || !s.required);
-  const missing = project.secrets.filter((s) => s.required && !s.set).length;
+  const missing = project.secrets.filter((s) => s.required && !s.set);
+  const ordered = [...project.secrets].sort((a, b) => Number(b.required) - Number(a.required) || a.name.localeCompare(b.name));
+  const groups = [
+    has('ASC_KEY_P8') ? setupGroup('App Store Connect', ['ASC_KEY_P8', 'ASC_KEY_ID', 'ASC_ISSUER_ID'], project, appStoreCard(project)) : null,
+    has('PLAY_JSON_KEY') ? setupGroup('Google Play', ['PLAY_JSON_KEY'], project, playCard(project)) : null,
+    has('ANDROID_KEYSTORE_B64')
+      ? setupGroup('Android upload key', ['ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'], project, uploadKeyCard(project))
+      : null,
+  ].filter(Boolean);
   return h(
     'section',
     {},
     h(
       'p',
-      { class: `note${missing ? ' warn' : ''}` },
-      missing
-        ? `${missing} ${missing === 1 ? 'key is' : 'keys are'} still needed before the builds can run. `
-        : 'Every key this project needs is added. ',
-      `Keys are kept in your ${state.secretsKind ?? 'Keychain'} and handed to a build only while it runs. Kiln never shows them again, and hides them in logs.`,
+      { class: 'lede' },
+      `Kept in your ${state.secretsKind ?? 'Keychain'}. A build gets them only while it runs, and its log shows the name, like [ASC_KEY_ID], instead of the value. Kiln never shows a saved value again.`,
     ),
-    h(
-      'div',
-      { class: 'key-cards' },
-      has('ASC_KEY_P8') ? appStoreCard(project) : null,
-      has('PLAY_JSON_KEY') ? playCard(project) : null,
-      has('ANDROID_KEYSTORE_B64') ? uploadKeyCard(project) : null,
-    ),
-    others.length ? [h('h2', {}, 'Other keys'), h('div', { class: 'panel' }, others.map((s) => otherSecretRow(project, s)))] : null,
+    missing.length
+      ? h(
+          'div',
+          { class: 'note warn', role: 'status' },
+          `${missing.length} ${missing.length === 1 ? 'secret is' : 'secrets are'} still needed: `,
+          missing.map((s, i) => [i ? ', ' : '', h('code', {}, s.name)]),
+          '. Workflows that use them won’t start until they’re added.',
+        )
+      : null,
+    h('h2', {}, `${project.secrets.length} secrets`),
+    h('ul', { class: 'secret-list', 'aria-label': 'Secrets' }, ordered.map((s) => secretRow(project, s))),
+    groups.length ? [h('h2', {}, 'Set up and test the store keys'), h('div', { class: 'setup-groups' }, groups)] : null,
   );
 }
 
@@ -1621,6 +1899,7 @@ async function projectView(id, tab, workflowId, mode) {
   let body;
   if (tab === 'secrets') body = secretsView(project);
   else if (tab === 'settings') body = settingsView(project);
+  else if (tab === 'runs') body = project.runs.length ? runsTable(project.runs) : h('p', { class: 'note' }, 'No runs yet. Press Run at the top to start one.');
   else {
     const problem = project.blocked ? privacyCard(project.blocked.explanation) : project.error ? h('div', { class: 'note bad' }, project.error) : null;
     if (tab === undefined && project.pipelines.length) {
@@ -1643,23 +1922,22 @@ async function projectView(id, tab, workflowId, mode) {
       const from = workflowId ? project.pipelines.find((p) => p.id === workflowId) : undefined;
       content = workflowForm(project, { from });
     } else {
-      content = h('div', {}, h('h2', {}, 'Runs'), runsTable(project.runs));
+      content = h('div', { class: 'note' }, 'This project has no workflows yet. ', h('a', { href: `${base}/new` }, 'Add one'), '.');
     }
     body = h('div', {}, problem, project.pipelines.length ? workflowSwitch(project, selected) : null, h('div', { class: 'workflow-main' }, content));
   }
-  const tabLink = (key, label, glyph) =>
-    h('a', { href: key ? `${base}/${key}` : base, 'aria-current': (tab === 'w' || tab === 'new' ? '' : tab ?? '') === (key ?? '') ? 'page' : false }, icon(glyph, 16), label);
+  const title = { secrets: 'Secrets', settings: 'Settings', runs: 'Runs' }[tab] ?? 'Workflows';
+  document.title = `${title} · ${project.name} · Kiln`;
   return h(
     'section',
     {},
     h(
       'div',
       { class: 'header' },
-      h('div', {}, h('h1', {}, project.name), h('div', { class: 'path', title: project.path }, project.displayPath ?? project.path)),
+      h('div', {}, h('h1', {}, title), h('div', { class: 'path', title: project.path }, project.displayPath ?? project.path)),
     ),
     !project.exists ? h('div', { class: 'note bad' }, 'This folder no longer exists.') : null,
     watchNote,
-    h('nav', { class: 'tabs', 'aria-label': 'Project' }, tabLink(undefined, 'Workflows', 'list'), tabLink('secrets', 'Secrets', 'key'), tabLink('settings', 'Settings', 'gear')),
     body,
   );
 }
@@ -1674,6 +1952,8 @@ function colourLine(line) {
 
 async function runView(id) {
   const run = await api(`/runs/${id}`);
+  navProjectId = run.projectId;
+  document.title = `${run.pipeline} #${run.id} · ${run.project?.name ?? 'Kiln'} · Kiln`;
   const log = h('pre', { class: 'log', 'aria-label': 'Build log', tabindex: '0' });
   let follow = true;
   log.addEventListener('scroll', () => {
@@ -1892,6 +2172,9 @@ let current;
 async function route(quiet = false) {
   const hash = location.hash || '#/';
   if (!quiet) {
+    closeMenu();
+    setDrawer(false, { focus: false });
+    document.title = 'Kiln';
     runStream?.close();
     runStream = undefined;
   }
@@ -1902,8 +2185,10 @@ async function route(quiet = false) {
     const run = hash.match(/^#\/run\/(\d+)$/);
     if (hash === '#/add') view = addProjectView();
     else if (hash === '#/doctor') view = doctorView();
-    else if (project) view = await projectView(Number(project[1]), project[2], project[3] && decodeURIComponent(project[3]), project[4]);
-    else if (run) {
+    else if (project) {
+      navProjectId = Number(project[1]);
+      view = await projectView(Number(project[1]), project[2], project[3] && decodeURIComponent(project[3]), project[4]);
+    } else if (run) {
       if (quiet) return;
       view = await runView(Number(run[1]));
     } else if (state.projects.length) {
@@ -1918,7 +2203,7 @@ async function route(quiet = false) {
   fill(main, view);
   if (!/^#\/p\/\d+/.test(hash)) currentProject = undefined;
   renderNav();
-  renderDock();
+  renderTopActions();
   if (!quiet) main.focus({ preventScroll: true });
 }
 

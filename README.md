@@ -7,7 +7,7 @@ Kiln runs your pipelines on the computer you already have, so there are no build
 - **A Run button** for each pipeline, and **live logs** as builds go.
 - **Run history** with status, commit, timing, and the built `.ipa` or `.aab` to download.
 - **Builds when a branch moves.** Merge to `beta` and TestFlight and Google Play get a new build. Merge to `main` and Kiln prepares the App Store and Play production releases.
-- **Secrets in the macOS Keychain.** They're handed to a build only while it runs, and hidden in logs.
+- **Secrets in the macOS Keychain.** They're handed to a build only while it runs, and logs show `[THE_NAME]` instead of the value.
 - **A ✓ or ✗ on your GitHub commits**, if you add a token.
 
 It pairs well with [fastlane](https://fastlane.tools), and `kiln init` sets both up for Flutter apps.
