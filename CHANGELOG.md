@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
 - **Production releases (#17).** Setting up a project can now also add iOS production and Android production workflows. Each is in its own file in `.kiln/workflows` and runs when `main` changes.
   - They build the app and prepare the App Store version and the Play production release.
