@@ -9,7 +9,7 @@ import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { CONFIG_FILE, ConfigError, hasConfig, loadConfig } from './config.ts';
-import { addWorkflow, deleteWorkflow, saveWorkflow } from './workflows.ts';
+import { addWorkflow, deleteWorkflow, saveWorkflow, writeNewWorkflows } from './workflows.ts';
 import type { WorkflowSpec } from './workflows.ts';
 import { blockedExplanation, nodeProgram, PRIVACY_SETTINGS_URL } from './privacy.ts';
 import { keystoreAliases, testAppStoreConnect, testGooglePlay } from './connect.ts';
@@ -145,6 +145,9 @@ export function startServer(options: ServerOptions): Promise<Server> {
       android: c.android === true,
       watch: branch,
       flavor: typeof c.flavor === 'string' ? c.flavor : undefined,
+      release: c.release === true,
+      releaseBranch:
+        typeof c.releaseBranch === 'string' && /^[\w./-]+$/.test(c.releaseBranch.trim()) ? c.releaseBranch.trim() : undefined,
     };
   }
 
@@ -422,8 +425,9 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         await mkdir(join(path, 'fastlane'), { recursive: true });
         await writeFile(join(path, 'fastlane', 'Fastfile'), setup.fastfile);
       }
+      const wroteWorkflows = writeNewWorkflows(path, setup.workflows);
       const project = store.addProject(path, detected.name);
-      return send(res, 201, { project, missingLanes: setup.missingLanes, wroteFastfile: Boolean(setup.fastfile) });
+      return send(res, 201, { project, missingLanes: setup.missingLanes, wroteFastfile: Boolean(setup.fastfile), wroteWorkflows });
     }
     if (parts[0] === 'keystore' && method === 'POST') {
       const body = await readJson(req);

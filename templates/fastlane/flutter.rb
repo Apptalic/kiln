@@ -1,4 +1,11 @@
-# Beta lanes for a Flutter app, written by Kiln. Edit freely.
+# Beta and release lanes for a Flutter app, written by Kiln. Edit freely.
+#   fastlane ios beta / android beta        TestFlight / Play internal testing
+#   fastlane ios release / android release  App Store / Play production
+# By default a release is prepared but not sent out: the App Store version
+# waits for you to press Submit, and the Play release is saved as a draft.
+# Options: ios release submit:true phased:true
+#          android release rollout:0.1   (0.1 is 10%; 1 rolls out to everyone)
+# Release notes come from release-notes.txt at the top of the repo, if there.
 # Secrets arrive as environment variables from Kiln (your Keychain):
 #   iOS:     ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (the .p8 file's contents)
 #   Android: PLAY_JSON_KEY (the service account JSON), ANDROID_KEYSTORE_B64
@@ -6,6 +13,7 @@
 #            ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
 
 require 'base64'
+require 'fileutils'
 require 'tmpdir'
 
 IOS_BUNDLE_ID = '{{IOS_BUNDLE_ID}}'
@@ -38,38 +46,139 @@ def flutter(*args)
   without_fastlane_ruby { Dir.chdir(ROOT) { sh('flutter', *args) } }
 end
 
+def release_notes
+  path = File.join(ROOT, 'release-notes.txt')
+  File.exist?(path) ? File.read(path).strip : nil
+end
+
+def asc_session
+  need('ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_KEY_P8')
+  Dir.mktmpdir('kiln-asc') do |dir|
+    key_path = File.join(dir, "AuthKey_#{ENV['ASC_KEY_ID']}.p8")
+    File.write(key_path, ENV['ASC_KEY_P8'])
+    File.chmod(0o600, key_path)
+    api_key = app_store_connect_api_key(
+      key_id: ENV['ASC_KEY_ID'],
+      issuer_id: ENV['ASC_ISSUER_ID'],
+      key_filepath: key_path,
+    )
+    yield api_key, key_path
+  end
+end
+
+def build_ios(api_key, key_path)
+  build_number = latest_testflight_build_number(
+    api_key: api_key, app_identifier: IOS_BUNDLE_ID, initial_build_number: 0,
+  ) + 1
+  flutter('build', 'ios', '--release', *FLUTTER_ARGS, "--build-number=#{build_number}", '--config-only')
+  without_fastlane_ruby { Dir.chdir(File.join(ROOT, 'ios')) { sh('pod', 'install') } }
+  auth = "-allowProvisioningUpdates -authenticationKeyPath #{key_path.shellescape} " \
+         "-authenticationKeyID #{ENV['ASC_KEY_ID']} -authenticationKeyIssuerID #{ENV['ASC_ISSUER_ID']}"
+  ipa = build_app(
+    workspace: File.join(ROOT, 'ios', 'Runner.xcworkspace'),
+    scheme: IOS_SCHEME,
+    configuration: IOS_CONFIGURATION,
+    export_method: 'app-store',
+    export_team_id: IOS_TEAM_ID,
+    xcargs: auth,
+    output_directory: File.join(ROOT, 'build', 'ios', 'ipa'),
+    clean: true,
+  )
+  [ipa, build_number]
+end
+
+def with_android_signing
+  need('PLAY_JSON_KEY', 'ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD',
+       'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD')
+  Dir.mktmpdir('kiln-android') do |dir|
+    keystore = File.join(dir, 'upload.jks')
+    File.binwrite(keystore, Base64.decode64(ENV['ANDROID_KEYSTORE_B64']))
+    properties = File.join(ROOT, 'android', 'key.properties')
+    File.write(properties, <<~PROPS)
+      storePassword=#{ENV['ANDROID_KEYSTORE_PASSWORD']}
+      keyPassword=#{ENV['ANDROID_KEY_PASSWORD']}
+      keyAlias=#{ENV['ANDROID_KEY_ALIAS']}
+      storeFile=#{keystore}
+    PROPS
+    File.chmod(0o600, properties)
+    begin
+      yield dir
+    ensure
+      File.delete(properties) if File.exist?(properties)
+    end
+  end
+end
+
+def build_android
+  codes = %w[internal alpha beta production].flat_map do |track|
+    google_play_track_version_codes(
+      package_name: ANDROID_PACKAGE, track: track, json_key_data: ENV['PLAY_JSON_KEY'],
+    )
+  rescue StandardError
+    []
+  end
+  build_number = (codes.map(&:to_i).max || 0) + 1
+  flutter('build', 'appbundle', '--release', *FLUTTER_ARGS, "--build-number=#{build_number}")
+  aab = Dir[File.join(ROOT, 'build', 'app', 'outputs', 'bundle', '**', '*.aab')].max_by { |f| File.mtime(f) }
+  [aab, build_number]
+end
+
+# Play reads release notes from <dir>/<language>/changelogs/<version code>.txt.
+def play_notes_dir(dir, build_number, language)
+  notes = release_notes
+  return nil unless notes
+  changelogs = File.join(dir, 'metadata', language, 'changelogs')
+  FileUtils.mkdir_p(changelogs)
+  File.write(File.join(changelogs, "#{build_number}.txt"), notes[0, 500])
+  File.join(dir, 'metadata')
+end
+
+def play_release_status(rollout)
+  return { release_status: 'draft' } if rollout.nil?
+  fraction = rollout.to_f
+  UI.user_error!('rollout should be between 0 and 1, like rollout:0.1 for 10%.') unless fraction.positive? && fraction <= 1
+  fraction >= 1 ? { release_status: 'completed' } : { release_status: 'inProgress', rollout: fraction.to_s }
+end
+
 platform :ios do
   desc 'Build and send to TestFlight'
   lane :beta do
-    need('ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_KEY_P8')
-    Dir.mktmpdir('kiln-asc') do |dir|
-      key_path = File.join(dir, "AuthKey_#{ENV['ASC_KEY_ID']}.p8")
-      File.write(key_path, ENV['ASC_KEY_P8'])
-      File.chmod(0o600, key_path)
-      api_key = app_store_connect_api_key(
-        key_id: ENV['ASC_KEY_ID'],
-        issuer_id: ENV['ASC_ISSUER_ID'],
-        key_filepath: key_path,
-      )
-      build_number = latest_testflight_build_number(
-        api_key: api_key, app_identifier: IOS_BUNDLE_ID, initial_build_number: 0,
-      ) + 1
-      flutter('build', 'ios', '--release', *FLUTTER_ARGS, "--build-number=#{build_number}", '--config-only')
-      without_fastlane_ruby { Dir.chdir(File.join(ROOT, 'ios')) { sh('pod', 'install') } }
-      auth = "-allowProvisioningUpdates -authenticationKeyPath #{key_path.shellescape} " \
-             "-authenticationKeyID #{ENV['ASC_KEY_ID']} -authenticationKeyIssuerID #{ENV['ASC_ISSUER_ID']}"
-      ipa = build_app(
-        workspace: File.join(ROOT, 'ios', 'Runner.xcworkspace'),
-        scheme: IOS_SCHEME,
-        configuration: IOS_CONFIGURATION,
-        export_method: 'app-store',
-        export_team_id: IOS_TEAM_ID,
-        xcargs: auth,
-        output_directory: File.join(ROOT, 'build', 'ios', 'ipa'),
-        clean: true,
-      )
+    asc_session do |api_key, key_path|
+      ipa, build_number = build_ios(api_key, key_path)
       upload_to_testflight(api_key: api_key, ipa: ipa, skip_waiting_for_build_processing: true)
       UI.success("Build #{build_number} sent to TestFlight.")
+    end
+  end
+
+  desc 'Build and prepare an App Store release (submit:true sends it for review, phased:true phases it)'
+  lane :release do |options|
+    submit = options[:submit] == true || options[:submit].to_s == 'true'
+    phased = options[:phased] == true || options[:phased].to_s == 'true'
+    asc_session do |api_key, key_path|
+      ipa, build_number = build_ios(api_key, key_path)
+      notes = release_notes
+      Dir.mktmpdir('kiln-metadata') do |metadata|
+        upload_to_app_store(
+          api_key: api_key,
+          app_identifier: IOS_BUNDLE_ID,
+          ipa: ipa,
+          metadata_path: metadata,
+          skip_metadata: notes.nil?,
+          skip_screenshots: true,
+          release_notes: notes ? { 'default' => notes } : nil,
+          submit_for_review: submit,
+          automatic_release: false,
+          phased_release: phased,
+          precheck_include_in_app_purchases: false,
+          run_precheck_before_submit: false,
+          force: true,
+        )
+      end
+      if submit
+        UI.success("Build #{build_number} sent to App Store review#{phased ? ', with a phased release' : ''}.")
+      else
+        UI.success("Build #{build_number} is on the new App Store version. Press Submit for Review in App Store Connect when you're ready.")
+      end
     end
   end
 end
@@ -77,43 +186,44 @@ end
 platform :android do
   desc 'Build and send to Play internal testing'
   lane :beta do
-    need('PLAY_JSON_KEY', 'ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD',
-         'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD')
-    Dir.mktmpdir('kiln-android') do |dir|
-      keystore = File.join(dir, 'upload.jks')
-      File.binwrite(keystore, Base64.decode64(ENV['ANDROID_KEYSTORE_B64']))
-      properties = File.join(ROOT, 'android', 'key.properties')
-      File.write(properties, <<~PROPS)
-        storePassword=#{ENV['ANDROID_KEYSTORE_PASSWORD']}
-        keyPassword=#{ENV['ANDROID_KEY_PASSWORD']}
-        keyAlias=#{ENV['ANDROID_KEY_ALIAS']}
-        storeFile=#{keystore}
-      PROPS
-      File.chmod(0o600, properties)
-      begin
-        codes = %w[internal alpha beta production].flat_map do |track|
-          google_play_track_version_codes(
-            package_name: ANDROID_PACKAGE, track: track, json_key_data: ENV['PLAY_JSON_KEY'],
-          )
-        rescue StandardError
-          []
-        end
-        build_number = (codes.map(&:to_i).max || 0) + 1
-        flutter('build', 'appbundle', '--release', *FLUTTER_ARGS, "--build-number=#{build_number}")
-        aab = Dir[File.join(ROOT, 'build', 'app', 'outputs', 'bundle', '**', '*.aab')].max_by { |f| File.mtime(f) }
-        upload_to_play_store(
-          package_name: ANDROID_PACKAGE,
-          track: 'internal',
-          aab: aab,
-          json_key_data: ENV['PLAY_JSON_KEY'],
-          skip_upload_metadata: true,
-          skip_upload_changelogs: true,
-          skip_upload_images: true,
-          skip_upload_screenshots: true,
-        )
-        UI.success("Version code #{build_number} sent to Play internal testing.")
-      ensure
-        File.delete(properties) if File.exist?(properties)
+    with_android_signing do
+      aab, build_number = build_android
+      upload_to_play_store(
+        package_name: ANDROID_PACKAGE,
+        track: 'internal',
+        aab: aab,
+        json_key_data: ENV['PLAY_JSON_KEY'],
+        skip_upload_metadata: true,
+        skip_upload_changelogs: true,
+        skip_upload_images: true,
+        skip_upload_screenshots: true,
+      )
+      UI.success("Version code #{build_number} sent to Play internal testing.")
+    end
+  end
+
+  desc 'Build and prepare a Play production release (rollout:0.1 starts it for 10%)'
+  lane :release do |options|
+    status = play_release_status(options[:rollout])
+    with_android_signing do |dir|
+      aab, build_number = build_android
+      metadata = play_notes_dir(dir, build_number, options[:language] || 'en-US')
+      upload_to_play_store(
+        package_name: ANDROID_PACKAGE,
+        track: 'production',
+        aab: aab,
+        json_key_data: ENV['PLAY_JSON_KEY'],
+        metadata_path: metadata,
+        skip_upload_metadata: true,
+        skip_upload_changelogs: metadata.nil?,
+        skip_upload_images: true,
+        skip_upload_screenshots: true,
+        **status,
+      )
+      if status[:release_status] == 'draft'
+        UI.success("Version code #{build_number} is a draft production release. Roll it out in Play Console when you're ready.")
+      else
+        UI.success("Version code #{build_number} is rolling out on Play production#{status[:rollout] ? " to #{(status[:rollout].to_f * 100).round}%" : ''}.")
       end
     end
   end

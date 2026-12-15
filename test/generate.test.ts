@@ -134,3 +134,52 @@ test('every generated Fastfile is valid Ruby', { skip: spawnSync('ruby', ['-v'])
     assert.equal(check.status, 0, check.stderr);
   });
 });
+
+test('production workflows get their own files, on the release branch (#17)', async () => {
+  const { parseWorkflow } = await import('../src/config.ts');
+  const setup = generateSetup(flutter, { checks: true, ios: true, android: true, watch: 'beta', release: true, releaseBranch: 'main' });
+  assert.deepEqual(Object.keys(setup.workflows).sort(), ['.kiln/workflows/android-release.yml', '.kiln/workflows/ios-release.yml']);
+  const ios = parseWorkflow('ios-release', setup.workflows['.kiln/workflows/ios-release.yml']);
+  assert.equal(ios.title, 'iOS production (App Store)');
+  assert.deepEqual(ios.branches, ['main']);
+  assert.equal(ios.steps.at(-1)!.run, 'fastlane ios release');
+  assert.deepEqual(ios.secrets, ['ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_KEY_P8']);
+  assert.deepEqual(ios.artifacts, ['build/ios/ipa/*.ipa']);
+  const android = parseWorkflow('android-release', setup.workflows['.kiln/workflows/android-release.yml']);
+  assert.equal(android.title, 'Android production (Google Play)');
+  assert.equal(android.steps.at(-1)!.run, 'fastlane android release');
+  assert.deepEqual(parseConfig(setup.kilnYml).pipelines.map((p) => p.id), ['checks', 'ios-beta', 'android-beta']);
+});
+
+test('no production workflows unless asked for, and only for chosen platforms (#17)', () => {
+  assert.deepEqual(generateSetup(flutter, { checks: true, ios: true, android: true }).workflows, {});
+  const iosOnly = generateSetup(flutter, { checks: false, ios: true, android: false, release: true });
+  assert.deepEqual(Object.keys(iosOnly.workflows), ['.kiln/workflows/ios-release.yml']);
+  assert.match(iosOnly.workflows['.kiln/workflows/ios-release.yml'], /push: main/);
+});
+
+test('every Fastfile has release lanes that stop short of going live by default (#17)', () => {
+  const flutterFile = generateSetup(flutter, { checks: true, ios: true, android: true, release: true }).fastfile!;
+  assert.match(flutterFile, /platform :ios do[\s\S]*lane :release do/);
+  assert.match(flutterFile, /platform :android do[\s\S]*lane :release do/);
+  assert.match(flutterFile, /submit_for_review: submit/);
+  assert.match(flutterFile, /track: 'production'/);
+  assert.match(flutterFile, /'draft'/);
+  assert.match(flutterFile, /release-notes\.txt/);
+  const ios = generateSetup({ ...flutter, kind: 'ios', android: undefined, flavors: [] }, { checks: false, ios: true, android: false, release: true });
+  assert.match(ios.fastfile!, /lane :release do/);
+  assert.match(ios.fastfile!, /upload_to_app_store/);
+  const android = generateSetup({ ...flutter, kind: 'android', ios: undefined, flavors: [] }, { checks: false, ios: false, android: true, release: true });
+  assert.match(android.fastfile!, /lane :release do/);
+  assert.match(android.fastfile!, /track: 'production'/);
+});
+
+test('an existing Fastfile is told which release lanes it lacks (#17)', () => {
+  const setup = generateSetup({ ...flutter, fastlane: { exists: true, lanes: ['ios beta', 'android beta', 'ios release'] } }, {
+    checks: true,
+    ios: true,
+    android: true,
+    release: true,
+  });
+  assert.deepEqual(setup.missingLanes, ['android release']);
+});

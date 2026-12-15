@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { CONFIG_FILE, hasConfig, loadConfig, readConfig, WORKFLOWS_DIR } from './config.ts';
 import { describeSchedule } from './schedule.ts';
-import { createWorkflow } from './workflows.ts';
+import { createWorkflow, writeNewWorkflows } from './workflows.ts';
 import { detectProject } from './detect.ts';
 import { liveDoctorInput, runDoctor } from './doctor.ts';
 import { generateSetup, secretsFor } from './generate.ts';
@@ -198,6 +198,8 @@ async function init(args: string[]) {
     android: Boolean(project.android),
     watch: flag(args, 'watch') ?? 'beta',
     flavor: flag(args, 'flavor'),
+    release: !has(args, 'no-release'),
+    releaseBranch: flag(args, 'release-branch') ?? 'main',
   });
   const label = { flutter: 'Flutter', ios: 'iOS', android: 'Android' }[project.kind as 'flutter' | 'ios' | 'android'];
   console.log(`Found a ${label} app: ${project.name}`);
@@ -206,6 +208,9 @@ async function init(args: string[]) {
   if (project.flavors.length) console.log(`  Flavours           ${project.flavors.join(', ')}`);
   writeFileSync(target, setup.kilnYml);
   console.log(`\nWrote ${CONFIG_FILE}.`);
+  for (const file of writeNewWorkflows(path, setup.workflows)) {
+    console.log(`Wrote ${file}. It prepares a store release when ${flag(args, 'release-branch') ?? 'main'} moves, and waits for you to press the last button in the store.`);
+  }
   if (setup.fastfile) {
     mkdirSync(join(path, 'fastlane'), { recursive: true });
     writeFileSync(join(path, 'fastlane', 'Fastfile'), setup.fastfile);
@@ -424,6 +429,8 @@ const HELP = `Kiln: build, test and ship apps from your own Mac.
 
   kiln                         Start Kiln and open it in your browser
   kiln init                    Look at this project and write its kiln.yml and Fastfile
+        [--release-branch main]  the branch that prepares App Store and Play releases
+        [--no-release]           beta workflows only
         [--watch BRANCH]         the branch whose changes build betas (default beta)
         [--flavor NAME]          which flavour to ship, for apps with flavours
   kiln add [path]              Add a project to Kiln
