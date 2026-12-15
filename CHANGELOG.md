@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **A new layout, closer to GitHub.**
+  - A top bar holds the project picker, the build in progress with its timer, and a Run button.
+  - The left sidebar lists the project's sections (Workflows, Runs, Secrets, Settings), then Add project and Check my Mac.
+  - The sidebar collapses to icons with the button in the top bar or the `[` key, and Kiln remembers your choice.
+  - On a phone, the sidebar slides out from the menu button.
+  - The floating bar at the bottom of the page is gone.
+- A **Runs** page lists every run of the project.
+- A "Skip to content" link, page titles that name the section, and arrow keys in every menu.
+
 ## 0.12.0
 
 - **Production releases (#17).** Setting up a project can now also add iOS production and Android production workflows. Each is in its own file in `.kiln/workflows` and runs when `main` changes.

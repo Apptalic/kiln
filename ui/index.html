@@ -13,18 +13,26 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <div class="shell">
-      <aside class="sidebar" aria-label="Projects">
-        <a class="brand" href="#/">
+    <button type="button" class="skip-link" id="skip">Skip to content</button>
+    <div class="shell" data-nav="expanded" data-drawer="closed">
+      <header class="topbar">
+        <button type="button" class="icon-button" id="nav-toggle" aria-controls="sidebar" aria-expanded="true"></button>
+        <a class="brand" href="#/" aria-label="Kiln home">
           <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 27h20M9 27V14a7 7 0 0 1 14 0v13" /><path d="M13 27v-6h6v6" /></svg>
           <span>Kiln</span>
         </a>
-        <nav id="projects"></nav>
-        <div class="side-actions">
-          <div id="update" hidden></div>
-        </div>
+        <span class="crumb-sep" aria-hidden="true">/</span>
+        <div id="project-switch" class="menu-anchor"></div>
+        <div id="top-actions" class="top-actions"></div>
+      </header>
+      <aside class="sidebar" id="sidebar">
+        <nav id="sidenav" aria-label="Main"></nav>
       </aside>
-      <main id="main" tabindex="-1"></main>
+      <div class="scrim" id="scrim" hidden></div>
+      <div class="content">
+        <div id="update" hidden></div>
+        <main id="main" tabindex="-1"></main>
+      </div>
     </div>
     <script src="app.js" type="module"></script>
   </body>
