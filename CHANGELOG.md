@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 
 - **A new layout, closer to GitHub.**
   - A top bar holds the project picker, the build in progress with its timer, and a Run button.
