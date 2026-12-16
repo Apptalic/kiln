@@ -314,6 +314,60 @@ test('a build another Kiln process runs (kiln run) is reported live, start to fi
   }
 });
 
+test('a build waits for one another Kiln process is running, instead of sharing its folder', async () => {
+  const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: sleep 1\n');
+  const { home, store, runner: server } = setup();
+  const cliProcess = livePid();
+  const cli = new Runner({
+    store,
+    home,
+    secrets: { get: async () => undefined },
+    keepAwake: false,
+    notify: false,
+    pid: cliProcess.pid,
+  });
+  const project = store.addProject(repo, 'Demo');
+  try {
+    const first = server.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'watch' });
+    const firstDone = finished(server, first.id);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(store.run(first.id)?.status, 'running');
+    const second = cli.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'cli' });
+    const secondDone = finished(cli, second.id);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(store.run(second.id)?.status, 'queued');
+    assert.match(readFileSync(cli.logPath(second.id), 'utf8'), new RegExp(`Waiting for #${first.id} \\(build\\) to finish`));
+    const a = await firstDone;
+    const b = await secondDone;
+    assert.equal(a.status, 'passed');
+    assert.equal(b.status, 'passed');
+    assert.ok(b.startedAt! >= a.finishedAt!, 'the second build started only after the first finished');
+  } finally {
+    cliProcess.stop();
+  }
+});
+
+test('a build waiting for another Kiln process can be cancelled', async () => {
+  const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: "true"\n');
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const other = livePid();
+  try {
+    const elsewhere = store.createRun({ projectId: project.id, pipeline: 'build', trigger: 'cli', owner: other.pid });
+    store.updateRun(elsewhere.id, { status: 'running', startedAt: new Date().toISOString() });
+    const mine = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
+    const done = finished(runner, mine.id);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(runner.busyRunId, elsewhere.id);
+    assert.equal(runner.cancel(mine.id), true);
+    const run = await done;
+    assert.equal(run.status, 'cancelled');
+    assert.equal(run.startedAt, undefined);
+  } finally {
+    other.stop();
+  }
+});
+
 test('starting the server leaves a build another live process is running alone', async () => {
   const { store, runner } = setup();
   const repo = makeRepo('pipelines:\n  build:\n    steps:\n      - run: "true"\n');

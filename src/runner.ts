@@ -54,6 +54,7 @@ export interface LogEvent {
 }
 
 const KILL_GRACE_MS = 5000;
+const WAIT_POLL_MS = 1000;
 const DONE: RunStatus[] = ['passed', 'failed', 'cancelled'];
 
 export function isDone(status: RunStatus): boolean {
@@ -116,6 +117,7 @@ export class Runner extends EventEmitter {
   private readonly here = new Set<number>();
   private active?: { runId: number; child?: ChildProcess; cancelled: boolean; timedOut: boolean; cwd?: string };
   private busy = false;
+  private waiting?: { runId: number; cancelled: boolean };
   private readonly seen = new Map<number, string>();
   private primed = false;
 
@@ -251,7 +253,8 @@ export class Runner extends EventEmitter {
   }
 
   hasQueued(projectId: number, pipeline: string, branch?: string): boolean {
-    return this.queue.some((id) => {
+    const waiting = this.waiting ? [this.waiting.runId] : [];
+    return [...waiting, ...this.queue].some((id) => {
       const queued = this.options.store.run(id);
       return (
         queued?.projectId === projectId &&
@@ -311,6 +314,10 @@ export class Runner extends EventEmitter {
     if (index >= 0) {
       this.queue.splice(index, 1);
       this.finish(runId, 'cancelled', { message: 'Cancelled before it started.' });
+      return true;
+    }
+    if (this.waiting?.runId === runId) {
+      this.waiting.cancelled = true;
       return true;
     }
     if (this.active?.runId !== runId) return false;
@@ -379,8 +386,13 @@ export class Runner extends EventEmitter {
       if (partial.length > 4096) partial = '';
       for (const line of lines) if (/ sent to |rolling out on Play|draft production release/.test(line)) said.push(line);
     };
+    if (!(await this.waitForOthers(runId, write))) {
+      await new Promise<void>((resolve) => log.end(resolve));
+      this.finish(runId, 'cancelled', { message: 'Cancelled before it started.' });
+      return;
+    }
     this.active = { runId, cancelled: false, timedOut: false };
-    this.emit('run', store.updateRun(runId, { status: 'running', startedAt: new Date().toISOString() }));
+    this.emit('run', store.run(runId)!);
 
     let outcome: Outcome;
     try {
@@ -405,6 +417,32 @@ export class Runner extends EventEmitter {
       // A status post failing must not fail the build.
     }
     this.pruneQuietly();
+  }
+
+  /**
+   * Kiln runs one build at a time across all its processes: the background
+   * Kiln and any "kiln run" share the build folders. Waits until no other
+   * live process is building, then marks this run as running. False if the
+   * run was cancelled while it waited.
+   */
+  private async waitForOthers(runId: number, write: (text: string) => void): Promise<boolean> {
+    const { store } = this.options;
+    this.waiting = { runId, cancelled: false };
+    let told: number | undefined;
+    try {
+      for (;;) {
+        if (this.waiting.cancelled) return false;
+        const other = store.claimStart(runId, this.pid, processAlive);
+        if (!other) return true;
+        if (told !== other.id) {
+          write(`Waiting for #${other.id} (${other.pipeline}) to finish. Kiln runs one build at a time.\n`);
+          told = other.id;
+        }
+        await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS));
+      }
+    } finally {
+      this.waiting = undefined;
+    }
   }
 
   /**

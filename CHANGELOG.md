@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `kiln run` waits for a build the background Kiln is running, and the background Kiln waits for a `kiln run`. Before, both could build at once in the same folder. The log says which run it's waiting for, and a waiting run can be cancelled.
 - A build, release or deploy that works now says **Succeeded**; a check or test still says **Passed**. Kiln goes by the workflow's name: `checks`, `test`, `lint` and `verify` are checks. This shows in the web page, the log, notifications, `kiln status` and the GitHub commit status.
 - **What reached the stores.** Every iOS and Android run shows the version and build number it sent, the store's previous newest, and when.
   - The run page says what to check in App Store Connect or Play Console, with the exact numbers filled in.
