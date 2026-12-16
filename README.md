@@ -211,6 +211,46 @@ Builds can call `kiln` themselves: Kiln puts the Kiln that's running the build f
 - **Awake:** the Mac stays awake while a build runs.
 - **Tidy:** Kiln keeps the logs and files of each project's latest 20 finished runs and deletes older ones, so it doesn't fill your disk. Change the number with `"keepRuns"` in `~/.kiln/settings.json`. Check my Mac shows how much space Kiln uses.
 
+## What reached the stores
+
+For every iOS and Android run, Kiln shows the exact numbers that went to the stores:
+- On the run page, under **Sent to the stores**: the version and build number (or version code), the store's previous newest, and when it was sent.
+- Below that, **what to check** in App Store Connect or Play Console, with those numbers filled in.
+- Warnings when something doesn't add up:
+  - the build was made but never reached the store;
+  - the upload was skipped;
+  - the store got a different number from the one after `+` in `pubspec.yaml`;
+  - iOS and Android got different numbers from the same commit.
+- On the project page, **In the stores**: the newest build Kiln knows each store has. **Check now** asks App Store Connect and Google Play directly.
+- `kiln status` shows the same in short.
+
+The lanes Kiln writes report this themselves. A Fastfile of your own can too: append one JSON line per stage to the file named by `$KILN_REPORT`.
+
+```ruby
+def kiln_report(fields)
+  path = ENV['KILN_REPORT'].to_s
+  return if path.empty?
+  File.open(path, 'a') { |f| f.puts(fields.compact.merge(at: Time.now.utc.iso8601).to_json) }
+end
+
+# after the archive:
+kiln_report(stage: 'built', platform: 'ios', store: 'testflight', version: '1.1.34', build: 58, previous: 57)
+# after the upload:
+kiln_report(stage: 'sent', platform: 'ios', store: 'testflight', version: '1.1.34', build: 58)
+```
+
+| Field | Values |
+| --- | --- |
+| `stage` | `built`, `sent` or `skipped` |
+| `platform` | `ios`, `android` or `macos` |
+| `store` | `testflight`, `app-store` or `play` |
+| `track` | Play only: `internal`, `alpha`, `beta` or `production` |
+| `version`, `build`, `previous` | The version name, the number sent, and the store's newest before it |
+
+For a Flutter app, Kiln reads the version from `pubspec.yaml` when a report leaves it out. A lane that writes no report but prints Kiln's own success line, such as `Build 58 sent to TestFlight.`, still counts as sent.
+
+Kiln's Flutter lanes send the build number after `+` in `pubspec.yaml` to both stores. They stop with a clear error if a store already has that number or a higher one.
+
 ## Connected apps
 
 Other apps on your Mac, such as Vox, can follow your builds, start a workflow and cancel a run. Open **Connected apps** in Kiln's sidebar, type the app's name and press **Connect**. Kiln shows a token once; paste it into the app. Remove the app to take its access away.

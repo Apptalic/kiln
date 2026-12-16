@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A build, release or deploy that works now says **Succeeded**; a check or test still says **Passed**. Kiln goes by the workflow's name: `checks`, `test`, `lint` and `verify` are checks. This shows in the web page, the log, notifications, `kiln status` and the GitHub commit status.
+- **What reached the stores.** Every iOS and Android run shows the version and build number it sent, the store's previous newest, and when.
+  - The run page says what to check in App Store Connect or Play Console, with the exact numbers filled in.
+  - Kiln warns when a build was made but never reached the store, when the upload was skipped, when the number differs from `pubspec.yaml`, and when iOS and Android got different numbers from the same commit.
+  - The project page shows the newest build Kiln knows each store has. **Check now** asks the stores directly. `kiln status` shows it too.
+  - Lanes report through `$KILN_REPORT`. Kiln's own lanes already do. The README shows how to add it to your own Fastfile.
+- Kiln's Flutter lanes send the build number after `+` in `pubspec.yaml` to TestFlight and Play, so every store shows the same number as your code. A number a store already has stops the build with a clear error. Before, each store got its own newest + 1.
 - Builds no longer inherit the background Kiln's macOS service name. A project's own tests could mistake themselves for the background Kiln; Kiln's tests did when Kiln ran them.
 - Kiln tests and releases itself: its checks run in Kiln on a Mac for every branch, and GitHub Actions keeps only the Linux tests.
 

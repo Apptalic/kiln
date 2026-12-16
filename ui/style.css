@@ -2239,3 +2239,118 @@ input.narrow {
   margin: 0;
   padding: 14px 16px;
 }
+
+/* ---- What reached the app stores ---------------------------------------- */
+
+.stores {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 12px;
+}
+
+.store {
+  padding: 16px 18px;
+  border-top: 3px solid var(--muted);
+}
+
+.store.sent {
+  border-top-color: var(--pass);
+}
+
+.store.built {
+  border-top-color: var(--fail);
+}
+
+.store.skipped {
+  border-top-color: var(--wait);
+}
+
+.store-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.store-name {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.store-number {
+  font: 700 26px/1.15 var(--display);
+  margin-top: 2px;
+}
+
+.store-stage {
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.store.sent .store-stage {
+  color: var(--pass);
+}
+
+.store.built .store-stage {
+  color: var(--fail);
+}
+
+.store.skipped .store-stage {
+  color: var(--wait);
+}
+
+.store .facts {
+  margin-top: 14px;
+}
+
+.store-checks {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.store-checks h3 {
+  font-size: 14px;
+  margin: 0 0 8px;
+}
+
+.store-checks ol {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 6px;
+  line-height: 1.45;
+}
+
+.in-stores .facts {
+  margin-top: 8px;
+}
+
+.in-stores dd {
+  font-family: var(--mono);
+}
+
+.in-stores .in-stores-when {
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.in-stores-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 36px 0 0;
+}
+
+.in-stores-head h2 {
+  margin: 0;
+}
+
+.in-stores-empty {
+  margin: 0;
+  color: var(--muted);
+}

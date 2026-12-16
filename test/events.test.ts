@@ -15,6 +15,7 @@ const base: RunRecord = {
   queuedAt: '2026-12-16T10:00:00.000Z',
   artifacts: ['Soma.ipa'],
   owner: 4242,
+  stores: [],
 };
 
 const names = { projectName: 'Soma', pipelineTitle: 'iOS beta (TestFlight)', baseUrl: 'http://127.0.0.1:4400' };
@@ -79,4 +80,16 @@ test('the tracker reports a run it first sees already finished, once', () => {
   const tracker = new EventTracker();
   assert.equal(tracker.next({ ...base, id: 99, status: 'cancelled' }), 'kiln.run.finished');
   assert.equal(tracker.next({ ...base, id: 99, status: 'cancelled' }), undefined);
+});
+
+test('an app hears what reached the stores, without the expected numbers', () => {
+  const run: RunRecord = {
+    ...base,
+    status: 'passed',
+    stores: [{ stage: 'sent', platform: 'ios', store: 'testflight', version: '1.1.34', build: 58, previous: 57, expected: 58 }],
+  };
+  assert.deepEqual(appEvent('kiln.run.finished', run, names).run.stores, [
+    { platform: 'ios', store: 'testflight', label: 'TestFlight', stage: 'sent', version: '1.1.34', build: 58 },
+  ]);
+  assert.equal(appEvent('kiln.run.finished', base, names).run.stores, undefined);
 });

@@ -231,7 +231,15 @@ test('a run is only reported finished once its whole log is written', async () =
   runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
   const log = await logAtFinish;
   assert.match(log, /last-words/);
-  assert.match(log, /✓ Passed/);
+  assert.match(log, /✓ Succeeded/);
+});
+
+test('a check that works ends its log with Passed, not Succeeded', async () => {
+  const repo = makeRepo('pipelines:\n  checks:\n    steps:\n      - run: "true"\n');
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const run = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'checks', trigger: 'manual' }).id);
+  assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /✓ Passed\n/);
 });
 
 test('a workflow file not merged yet is taken from the project folder, and builds the branch it names', async () => {
@@ -443,4 +451,59 @@ test('a build doesn’t look like the background Kiln, so Kiln can test itself',
     if (before === undefined) delete process.env.XPC_SERVICE_NAME;
     else process.env.XPC_SERVICE_NAME = before;
   }
+});
+
+test('what a lane reports sending to a store is kept on the run, with the store’s latest', async () => {
+  const report = (fields: string) => `echo '${fields}' >> "$KILN_REPORT"`;
+  const repo = makeRepo(
+    `pipelines:
+  beta:
+    steps:
+      - run: ${JSON.stringify(report('{"stage":"built","platform":"ios","store":"testflight","build":58,"previous":57}'))}
+      - run: ${JSON.stringify(report('{"stage":"sent","platform":"ios","store":"testflight","build":58}'))}
+`,
+    { 'pubspec.yaml': 'name: demo\nversion: 1.1.34+58\n' },
+  );
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const queued = runner.enqueue({ projectId: project.id, pipeline: 'beta', trigger: 'manual' });
+  const run = await finished(runner, queued.id);
+  assert.equal(run.status, 'passed');
+  assert.deepEqual(
+    run.stores.map((r) => [r.stage, r.store, r.version, r.build, r.previous, r.expected]),
+    [['sent', 'testflight', '1.1.34', 58, 57, 58]],
+  );
+  assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /TestFlight 1\.1\.34 \(58\)\. TestFlight had 57\./);
+  const latest = store.latestInStores(project.id);
+  assert.deepEqual(latest.map((l) => [l.store, l.build, l.version, l.runId]), [['testflight', 58, '1.1.34', run.id]]);
+});
+
+test('a build that failed after it was built says it never reached the store', async () => {
+  const repo = makeRepo(
+    `pipelines:
+  beta:
+    steps:
+      - name: Build and send to TestFlight
+        run: |
+          echo '{"stage":"built","platform":"ios","store":"testflight","version":"1.1.32","build":36,"previous":35}' >> "$KILN_REPORT"
+          echo "exportArchive The request timed out"
+          exit 1
+`,
+  );
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const queued = runner.enqueue({ projectId: project.id, pipeline: 'beta', trigger: 'manual' });
+  const run = await finished(runner, queued.id);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.stores[0].stage, 'built');
+  assert.match(run.message ?? '', /Build 36 \(1\.1\.32\) was built but never reached TestFlight/);
+  assert.deepEqual(store.latestInStores(project.id), []);
+});
+
+test('a lane that only prints Kiln’s success line still counts as sent', async () => {
+  const repo = makeRepo(`pipelines:\n  beta:\n    steps:\n      - run: ${JSON.stringify('echo "[21:52:10]: Version code 39 sent to Play internal testing."')}\n`);
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const run = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'beta', trigger: 'manual' }).id);
+  assert.deepEqual(run.stores.map((r) => [r.platform, r.store, r.track, r.build]), [['android', 'play', 'internal', 39]]);
 });

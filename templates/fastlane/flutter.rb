@@ -14,6 +14,8 @@
 
 require 'base64'
 require 'fileutils'
+require 'json'
+require 'time'
 require 'tmpdir'
 
 IOS_BUNDLE_ID = '{{IOS_BUNDLE_ID}}'
@@ -46,6 +48,32 @@ def flutter(*args)
   without_fastlane_ruby { Dir.chdir(ROOT) { sh('flutter', *args) } }
 end
 
+# Tells Kiln what this build sent to the stores, so the run shows the exact
+# numbers and what to check. Does nothing outside Kiln.
+def kiln_report(fields)
+  path = ENV['KILN_REPORT'].to_s
+  return if path.empty?
+  File.open(path, 'a') { |file| file.puts(fields.compact.merge(at: Time.now.utc.iso8601).to_json) }
+rescue StandardError => e
+  UI.important("Couldn't tell Kiln about this build: #{e.message}")
+end
+
+# The version in pubspec.yaml, like 1.1.34+58: the name and the build number.
+def pubspec_version
+  match = File.read(File.join(ROOT, 'pubspec.yaml')).match(/^version:\s*["']?([0-9][^+\s"']*)(?:\+(\d+))?/)
+  match ? [match[1], match[2] && match[2].to_i] : [nil, nil]
+end
+
+# The build number after + in pubspec.yaml is the one every store gets, so
+# TestFlight, Play and your code all show the same number.
+def next_build_number(latest, store)
+  _, wanted = pubspec_version
+  return latest + 1 if wanted.nil?
+  return wanted if wanted > latest
+  UI.user_error!("pubspec.yaml asks for build #{wanted}, but #{store} already has #{latest}. " \
+                 "Raise the number after + in pubspec.yaml's version to #{latest + 1} or more.")
+end
+
 def release_notes
   path = File.join(ROOT, 'release-notes.txt')
   File.exist?(path) ? File.read(path).strip : nil
@@ -66,10 +94,12 @@ def asc_session
   end
 end
 
-def build_ios(api_key, key_path)
-  build_number = latest_testflight_build_number(
+def build_ios(api_key, key_path, store)
+  latest = latest_testflight_build_number(
     api_key: api_key, app_identifier: IOS_BUNDLE_ID, initial_build_number: 0,
-  ) + 1
+  )
+  build_number = next_build_number(latest, 'App Store Connect')
+  version, wanted = pubspec_version
   flutter('build', 'ios', '--release', *FLUTTER_ARGS, "--build-number=#{build_number}", '--config-only')
   without_fastlane_ruby { Dir.chdir(File.join(ROOT, 'ios')) { sh('pod', 'install') } }
   auth = "-allowProvisioningUpdates -authenticationKeyPath #{key_path.shellescape} " \
@@ -84,7 +114,9 @@ def build_ios(api_key, key_path)
     output_directory: File.join(ROOT, 'build', 'ios', 'ipa'),
     clean: true,
   )
-  [ipa, build_number]
+  report = { platform: 'ios', store: store, version: version, build: build_number, previous: latest, expected: wanted }
+  kiln_report(report.merge(stage: 'built'))
+  [ipa, build_number, report]
 end
 
 def with_android_signing
@@ -109,7 +141,7 @@ def with_android_signing
   end
 end
 
-def build_android
+def build_android(track)
   codes = %w[internal alpha beta production].flat_map do |track|
     google_play_track_version_codes(
       package_name: ANDROID_PACKAGE, track: track, json_key_data: ENV['PLAY_JSON_KEY'],
@@ -117,10 +149,14 @@ def build_android
   rescue StandardError
     []
   end
-  build_number = (codes.map(&:to_i).max || 0) + 1
+  latest = codes.map(&:to_i).max || 0
+  build_number = next_build_number(latest, 'Google Play')
+  version, wanted = pubspec_version
   flutter('build', 'appbundle', '--release', *FLUTTER_ARGS, "--build-number=#{build_number}")
   aab = Dir[File.join(ROOT, 'build', 'app', 'outputs', 'bundle', '**', '*.aab')].max_by { |f| File.mtime(f) }
-  [aab, build_number]
+  report = { platform: 'android', store: 'play', track: track, version: version, build: build_number, previous: latest, expected: wanted }
+  kiln_report(report.merge(stage: 'built'))
+  [aab, build_number, report]
 end
 
 # Play reads release notes from <dir>/<language>/changelogs/<version code>.txt.
@@ -144,8 +180,9 @@ platform :ios do
   desc 'Build and send to TestFlight'
   lane :beta do
     asc_session do |api_key, key_path|
-      ipa, build_number = build_ios(api_key, key_path)
+      ipa, build_number, report = build_ios(api_key, key_path, 'testflight')
       upload_to_testflight(api_key: api_key, ipa: ipa, skip_waiting_for_build_processing: true)
+      kiln_report(report.merge(stage: 'sent'))
       UI.success("Build #{build_number} sent to TestFlight.")
     end
   end
@@ -155,7 +192,7 @@ platform :ios do
     submit = options[:submit] == true || options[:submit].to_s == 'true'
     phased = options[:phased] == true || options[:phased].to_s == 'true'
     asc_session do |api_key, key_path|
-      ipa, build_number = build_ios(api_key, key_path)
+      ipa, build_number, report = build_ios(api_key, key_path, 'app-store')
       notes = release_notes
       Dir.mktmpdir('kiln-metadata') do |metadata|
         upload_to_app_store(
@@ -174,6 +211,7 @@ platform :ios do
           force: true,
         )
       end
+      kiln_report(report.merge(stage: 'sent'))
       if submit
         UI.success("Build #{build_number} sent to App Store review#{phased ? ', with a phased release' : ''}.")
       else
@@ -187,7 +225,7 @@ platform :android do
   desc 'Build and send to Play internal testing'
   lane :beta do
     with_android_signing do
-      aab, build_number = build_android
+      aab, build_number, report = build_android('internal')
       upload_to_play_store(
         package_name: ANDROID_PACKAGE,
         track: 'internal',
@@ -198,6 +236,7 @@ platform :android do
         skip_upload_images: true,
         skip_upload_screenshots: true,
       )
+      kiln_report(report.merge(stage: 'sent'))
       UI.success("Version code #{build_number} sent to Play internal testing.")
     end
   end
@@ -206,7 +245,7 @@ platform :android do
   lane :release do |options|
     status = play_release_status(options[:rollout])
     with_android_signing do |dir|
-      aab, build_number = build_android
+      aab, build_number, report = build_android('production')
       metadata = play_notes_dir(dir, build_number, options[:language] || 'en-US')
       upload_to_play_store(
         package_name: ANDROID_PACKAGE,
@@ -220,6 +259,7 @@ platform :android do
         skip_upload_screenshots: true,
         **status,
       )
+      kiln_report(report.merge(stage: 'sent'))
       if status[:release_status] == 'draft'
         UI.success("Version code #{build_number} is a draft production release. Roll it out in Play Console when you're ready.")
       else
