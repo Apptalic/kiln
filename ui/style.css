@@ -2176,3 +2176,66 @@ input.narrow {
   min-height: 56px;
 }
 
+
+/* Connected apps */
+.apps .form-row {
+  max-width: 520px;
+}
+
+.app-created {
+  margin: 20px 0 8px;
+  padding: 16px;
+  max-width: 640px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.app-created h2 {
+  margin-top: 0;
+}
+
+.app-created .command {
+  margin: 12px 0;
+}
+
+.app-created .command input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--log-ink);
+  padding: 4px 0;
+}
+
+.app-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-width: 640px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.app-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.app-item + .app-item {
+  border-top: 1px solid var(--line);
+}
+
+.app-name {
+  font-weight: 600;
+}
+
+.app-list .empty-row,
+.app-list .note {
+  margin: 0;
+  padding: 14px 16px;
+}

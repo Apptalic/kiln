@@ -38,6 +38,7 @@ const ICONS = {
   history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4.5V9H8"/><path d="M12 8v4.2l2.8 1.8"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M9.5 4v16"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
 };
 
 function icon(name, size = 18) {
@@ -56,7 +57,7 @@ function listOr(items) {
   return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`;
 }
 
-const TRIGGER = { manual: 'by hand', watch: 'branch moved', cli: 'from terminal', schedule: 'scheduled' };
+const TRIGGER = { manual: 'by hand', watch: 'branch moved', cli: 'from terminal', schedule: 'scheduled', app: 'from an app' };
 
 let state = { projects: [] };
 let runStream;
@@ -304,6 +305,7 @@ function navSection(hash) {
   if (/^#\/p\/\d+/.test(hash)) return 'workflows';
   if (hash === '#/add') return 'add';
   if (hash === '#/doctor') return 'doctor';
+  if (hash === '#/apps') return 'apps';
   return undefined;
 }
 
@@ -333,6 +335,7 @@ function renderNav() {
       h('p', { class: 'nav-heading' }, 'Kiln'),
       link('#/add', 'plus', 'Add project', section === 'add'),
       link('#/doctor', 'mac', 'Check my Mac', section === 'doctor'),
+      link('#/apps', 'link', 'Connected apps', section === 'apps'),
     ),
   );
   renderProjectSwitch(inProject ? project : undefined);
@@ -2168,6 +2171,124 @@ function doctorView() {
   return view;
 }
 
+// ---- Connected apps ------------------------------------------------------
+
+function appsView() {
+  document.title = 'Connected apps · Kiln';
+  const view = h('section', { class: 'apps' });
+  const created = h('div', { class: 'app-created', hidden: true });
+  const list = h('ul', { class: 'app-list', 'aria-label': 'Connected apps' });
+  const name = h('input', { id: 'app-name', placeholder: 'Vox', autocomplete: 'off', maxlength: 60 });
+  const connect = h('button', { class: 'primary', type: 'submit' }, icon('link', 16), 'Connect');
+
+  function showToken(app, token) {
+    const field = h('input', { class: 'mono', readonly: true, value: token, 'aria-label': `Token for ${app.name}`, onfocus: (e) => e.target.select() });
+    fill(
+      created,
+      h('h2', {}, `Connect ${app.name}`),
+      h('p', {}, `Paste this token into ${app.name}. Kiln shows it only once; if you lose it, remove ${app.name} and connect it again.`),
+      h(
+        'div',
+        { class: 'command' },
+        field,
+        h(
+          'button',
+          {
+            type: 'button',
+            onclick: async () => {
+              await navigator.clipboard.writeText(token);
+              toast(`Copied. Paste it into ${app.name}.`);
+            },
+          },
+          icon('copy', 16),
+          'Copy',
+        ),
+      ),
+      h('p', { class: 'sub' }, `${app.name} reaches Kiln at `, h('code', {}, location.origin), '.'),
+      h('button', { type: 'button', onclick: () => ((created.hidden = true), fill(created)) }, 'Done'),
+    );
+    created.hidden = false;
+    field.focus();
+  }
+
+  async function load() {
+    try {
+      const apps = await api('/apps');
+      if (!apps.length) return fill(list, h('li', { class: 'empty-row' }, 'No apps connected yet.'));
+      fill(
+        list,
+        apps.map((app) =>
+          h(
+            'li',
+            { class: 'app-item' },
+            h(
+              'div',
+              {},
+              h('div', { class: 'app-name' }, app.name),
+              h('div', { class: 'sub' }, `Connected ${ago(app.createdAt)} · ${app.lastUsedAt ? `last used ${ago(app.lastUsedAt)}` : 'not used yet'}`),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'danger',
+                onclick: async () => {
+                  if (!confirm(`Remove ${app.name}? It stops seeing your builds and can't start or cancel them.`)) return;
+                  try {
+                    await api(`/apps/${app.id}`, { method: 'DELETE' });
+                    toast(`${app.name} is no longer connected.`);
+                    load();
+                  } catch (e) {
+                    toast(e.message);
+                  }
+                },
+              },
+              'Remove',
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      fill(list, h('li', { class: 'note bad', role: 'alert' }, e.message));
+    }
+  }
+
+  fill(
+    view,
+    h('div', { class: 'header' }, h('div', {}, h('h1', {}, 'Connected apps'), h('p', { class: 'lede' }, 'Apps on this Mac, such as Vox, can follow your builds, start a workflow and cancel a run. They never see logs, files, secrets or your project folders.'))),
+    h(
+      'form',
+      {
+        class: 'form-row',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const value = name.value.trim();
+          if (!value) return name.focus();
+          connect.disabled = true;
+          try {
+            const { app, token } = await api('/apps', { method: 'POST', body: { name: value } });
+            name.value = '';
+            showToken(app, token);
+            load();
+          } catch (err) {
+            toast(err.message);
+          } finally {
+            connect.disabled = false;
+          }
+        },
+      },
+      h('label', { class: 'sr-only', for: 'app-name' }, 'App name'),
+      name,
+      connect,
+    ),
+    created,
+    h('h2', {}, 'Connected'),
+    list,
+  );
+  load();
+  return view;
+}
+
 let current;
 async function route(quiet = false) {
   const hash = location.hash || '#/';
@@ -2185,6 +2306,7 @@ async function route(quiet = false) {
     const run = hash.match(/^#\/run\/(\d+)$/);
     if (hash === '#/add') view = addProjectView();
     else if (hash === '#/doctor') view = doctorView();
+    else if (hash === '#/apps') view = appsView();
     else if (project) {
       navProjectId = Number(project[1]);
       view = await projectView(Number(project[1]), project[2], project[3] && decodeURIComponent(project[3]), project[4]);

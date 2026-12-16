@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Connected apps.** Apps on your Mac, such as Vox, can follow your builds, start a workflow and cancel a run.
+  - Connect one under **Connected apps** in the sidebar. Kiln shows its token once and keeps only a fingerprint of it.
+  - Apps never see logs, files, secrets, commit messages or project folders.
+  - A versioned event stream (`kiln.run.queued`, `kiln.run.started`, `kiln.run.finished`) and the requests apps can make are in the README.
+  - Runs an app starts show "from an app".
+
 ## 0.13.0
 
 - **A new layout, closer to GitHub.**
