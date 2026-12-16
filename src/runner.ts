@@ -1,10 +1,11 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { createWriteStream, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { WriteStream } from 'node:fs';
 import { copyFile, glob, mkdir, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { CONFIG_FILE, loadConfig, readConfig, WORKFLOWS_DIR } from './config.ts';
@@ -122,6 +123,21 @@ export class Runner extends EventEmitter {
     super();
     this.options = options;
     this.pid = options.pid ?? process.pid;
+  }
+
+  /** A folder with a "kiln" that runs this very Kiln, so steps can call kiln ship. */
+  private kilnBin(): string {
+    const dir = join(this.options.home, 'bin');
+    const cli = fileURLToPath(new URL(`./cli${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
+    const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+    const script = `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(cli)} "$@"\n`;
+    const file = join(dir, 'kiln');
+    if (!existsSync(file) || readFileSync(file, 'utf8') !== script) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(file, script);
+      chmodSync(file, 0o755);
+    }
+    return dir;
   }
 
   logPath(runId: number): string {
@@ -429,6 +445,7 @@ export class Runner extends EventEmitter {
       KILN_RUN_ID: String(runId),
       KILN_BRANCH: branch,
       KILN_COMMIT: commit,
+      KILN_BIN: this.kilnBin(),
     };
 
     const deadline = Date.now() + pipeline.timeoutMinutes * 60_000;
@@ -524,7 +541,9 @@ export class Runner extends EventEmitter {
     budgetMs: number,
   ): Promise<number> {
     return new Promise((resolve) => {
-      const child = spawn('/bin/bash', ['-lc', command], {
+      // The login shell rebuilds PATH, so this Kiln goes first only once it has started.
+      const script = env.KILN_BIN ? `PATH="$KILN_BIN:$PATH"\n${command}` : command;
+      const child = spawn('/bin/bash', ['-lc', script], {
         cwd,
         env,
         detached: true,

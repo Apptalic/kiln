@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **npm packages.** Kiln recognises a Node.js package and sets it up from its own scripts.
+  - Checks run on every branch: install, then `typecheck`, `lint`, `build` and `test`, whichever the package has. npm, pnpm and Yarn work.
+  - If a GitHub Actions workflow publishes to npm on a version tag, Kiln also writes a release workflow for `main`. It tags each new version, then waits until npm serves it. No npm token is kept on your Mac.
+  - Known web frameworks (Next.js, Vite and others) and private packages are still web apps, which aren't set up yet.
+- **`kiln ship tag`** tags the commit being built with its version and pushes the tag, if that version is new. It checks the changelog has a section for it. **`kiln ship wait-npm`** waits until npm serves the version.
+- Builds can call `kiln`: Kiln puts the Kiln running the build first on the PATH, ahead of any other install.
+- Kiln releases itself this way: merging a new version to `main` tags it in Kiln, and GitHub Actions publishes it.
+
 ## 0.13.0
 
 - **A new layout, closer to GitHub.**

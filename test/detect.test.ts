@@ -155,3 +155,47 @@ test('a folder with nothing recognisable', async () => {
   assert.equal(found.kind, 'unknown');
   assert.equal(found.supported, false);
 });
+
+const RELEASE_ON_TAG = "name: Release\non:\n  push:\n    tags: ['v*']\njobs:\n  release:\n    steps:\n      - run: npm publish --access public\n";
+
+test('an npm package is recognised, with the checks its scripts offer', async () => {
+  const found = await detectProject(
+    project({
+      'package.json': JSON.stringify({
+        name: 'kiln-ci',
+        version: '0.13.0',
+        bin: { kiln: 'dist/cli.js' },
+        scripts: { start: 'node src/cli.ts', test: 'node --test', build: 'tsc', typecheck: 'tsc --noEmit' },
+      }),
+      'package-lock.json': '{}',
+      '.github/workflows/release.yml': RELEASE_ON_TAG,
+    }),
+  );
+  assert.equal(found.kind, 'node');
+  assert.equal(found.supported, true);
+  assert.equal(found.name, 'kiln-ci');
+  assert.deepEqual(found.node, {
+    packageName: 'kiln-ci',
+    version: '0.13.0',
+    packageManager: 'npm',
+    checks: ['typecheck', 'build', 'test'],
+    publishesOnTag: true,
+  });
+});
+
+test('an npm package that GitHub Actions doesn’t publish, with pnpm and no real tests', async () => {
+  const found = await detectProject(
+    project({
+      'package.json': JSON.stringify({ name: 'tiny', version: '1.0.0', scripts: { test: 'echo "Error: no test specified" && exit 1', lint: 'eslint .' } }),
+      'pnpm-lock.yaml': '',
+    }),
+  );
+  assert.equal(found.kind, 'node');
+  assert.deepEqual(found.node, { packageName: 'tiny', version: '1.0.0', packageManager: 'pnpm', checks: ['lint'], publishesOnTag: false });
+});
+
+test('a private package is a web app, which isn’t set up yet', async () => {
+  const found = await detectProject(project({ 'package.json': JSON.stringify({ name: 'site', private: true, scripts: { build: 'vite build' } }) }));
+  assert.equal(found.kind, 'web');
+  assert.equal(found.supported, false);
+});

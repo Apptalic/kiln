@@ -405,3 +405,20 @@ test('a finished run cleans up older ones (#8)', async () => {
   assert.ok(!existsSync(runner.logPath(first.id)));
   assert.ok(existsSync(runner.logPath(second.id)));
 });
+
+test('builds can call this Kiln as kiln, whatever is on the PATH', async () => {
+  const repo = makeRepo(`pipelines:
+  build:
+    env:
+      PATH: /usr/bin:/bin
+    steps:
+      - name: Kiln is there
+        run: kiln help > help.txt && grep -q "kiln ship tag" help.txt && echo found-kiln
+`);
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const queued = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
+  const run = await finished(runner, queued.id);
+  assert.equal(run.status, 'passed', readFileSync(runner.logPath(run.id), 'utf8'));
+  assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /found-kiln/);
+});

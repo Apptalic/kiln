@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
 import type { KilnConfig } from './config.ts';
-import type { DetectedProject } from './detect.ts';
+import type { DetectedProject, NodeInfo } from './detect.ts';
 
 export interface SetupChoices {
   checks: boolean;
@@ -133,6 +133,33 @@ const RELEASE_HEADER = (store: string) =>
   '# By default the release waits for you to press the last button in the store.\n' +
   '# Docs: https://github.com/Apptalic/kiln\n';
 
+function nodeSteps(node: NodeInfo): { name: string; run: string }[] {
+  const tool = node.packageManager;
+  const install = { npm: 'npm ci', pnpm: 'pnpm install --frozen-lockfile', yarn: 'yarn install --frozen-lockfile' }[tool];
+  const label: Record<string, string> = { typecheck: 'Typecheck', lint: 'Lint', build: 'Build', test: 'Test' };
+  return [
+    { name: 'Install', run: install },
+    ...node.checks.map((script) => ({ name: label[script] ?? script, run: script === 'test' ? `${tool} test` : `${tool} run ${script}` })),
+  ];
+}
+
+const NPM_RELEASE_HEADER =
+  '# Releases to npm whenever the branch below moves and package.json has a new version.\n' +
+  '# Kiln tags the version, your GitHub Actions release workflow publishes it, and\n' +
+  '# this run waits until npm serves it. A version already tagged is left alone.\n' +
+  '# Written by Kiln; edit freely. Docs: https://github.com/Apptalic/kiln\n';
+
+function npmRelease(node: NodeInfo, choices: SetupChoices): Record<string, string> {
+  if (!choices.release || !node.publishesOnTag) return {};
+  const steps = [
+    ...nodeSteps(node),
+    { name: 'Tag the new version', run: 'kiln ship tag' },
+    { name: 'Wait for npm', run: 'kiln ship wait-npm' },
+  ];
+  const spec = { title: 'Release to npm', on: { push: choices.releaseBranch?.trim() || 'main' }, timeout: 45, steps };
+  return { '.kiln/workflows/npm-release.yml': NPM_RELEASE_HEADER + stringify(spec, { lineWidth: 0, aliasDuplicateObjects: false }) };
+}
+
 /** Production twins of the beta pipelines: same checks, a release lane, the release branch. */
 function releaseWorkflows(
   pipelines: Record<string, unknown>,
@@ -228,9 +255,12 @@ export function generateSetup(project: DetectedProject, choices: SetupChoices): 
         60,
       );
     }
+  } else if (project.kind === 'node' && project.node) {
+    if (choices.checks) pipelines.checks = { title: 'Checks', on: { push: '**' }, timeout: 30, steps: nodeSteps(project.node) };
   }
 
-  if (Object.keys(pipelines).length === 0) {
+  const nodeWorkflows = project.kind === 'node' && project.node ? npmRelease(project.node, choices) : {};
+  if (Object.keys(pipelines).length === 0 && Object.keys(nodeWorkflows).length === 0) {
     throw new Error('Choose at least one thing to build.');
   }
 
@@ -239,7 +269,7 @@ export function generateSetup(project: DetectedProject, choices: SetupChoices): 
     '# Secrets live in your Keychain; add them under Secrets in Kiln.\n' +
     '# Docs: https://github.com/Apptalic/kiln\n';
   const kilnYml = `${header}${stringify({ name: project.name, pipelines }, { lineWidth: 0, aliasDuplicateObjects: false })}`;
-  const workflows = releaseWorkflows(pipelines, choices, ios, android);
+  const workflows = { ...releaseWorkflows(pipelines, choices, ios, android), ...nodeWorkflows };
 
   const neededLanes = [
     ...(ios ? ['ios beta'] : []),
