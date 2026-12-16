@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -133,6 +133,71 @@ test('every generated Fastfile is valid Ruby', { skip: spawnSync('ruby', ['-v'])
     const check = spawnSync('ruby', ['-c', file], { encoding: 'utf8' });
     assert.equal(check.status, 0, check.stderr);
   });
+});
+
+const hasRuby = spawnSync('ruby', ['-v']).status === 0;
+
+/** Runs some of a generated Fastfile's helpers in plain Ruby, without fastlane. */
+function rubyHelpers(fastfile: string, names: string[], body: string, root: string, report: string) {
+  const defs = names.map((name) => {
+    const found = fastfile.match(new RegExp(`^def ${name}\\b[\\s\\S]*?^end$`, 'm'));
+    assert.ok(found, `the Fastfile has ${name}`);
+    return found[0];
+  });
+  const script = [
+    "require 'json'",
+    "require 'time'",
+    'module UI',
+    '  def self.user_error!(m); raise(m); end',
+    '  def self.important(m); warn(m); end',
+    'end',
+    `ROOT = ${JSON.stringify(root)}`,
+    ...defs,
+    body,
+  ].join('\n');
+  return spawnSync('ruby', ['-e', script], { encoding: 'utf8', env: { ...process.env, KILN_REPORT: report } });
+}
+
+test('the Flutter Fastfile sends pubspec.yaml’s build number, and refuses one the store already has', { skip: !hasRuby }, () => {
+  const { fastfile } = generateSetup(flutter, { checks: true, ios: true, android: true });
+  const root = mkdtempSync(join(tmpdir(), 'kiln-pubspec-'));
+  writeFileSync(join(root, 'pubspec.yaml'), 'name: lumen\nversion: 1.1.34+58\n');
+  const report = join(root, 'report.jsonl');
+  const names = ['pubspec_version', 'next_build_number'];
+  const ok = rubyHelpers(fastfile!, names, "puts next_build_number(57, 'Google Play')", root, report);
+  assert.equal(ok.stdout.trim(), '58', ok.stderr);
+  const behind = rubyHelpers(fastfile!, names, "next_build_number(58, 'App Store Connect')", root, report);
+  assert.notEqual(behind.status, 0);
+  assert.match(behind.stderr, /pubspec\.yaml asks for build 58, but App Store Connect already has 58\. Raise the number after \+ in pubspec\.yaml's version to 59 or more\./);
+  writeFileSync(join(root, 'pubspec.yaml'), 'name: lumen\nversion: 1.1.34\n');
+  assert.equal(rubyHelpers(fastfile!, names, "puts next_build_number(57, 'TestFlight')", root, report).stdout.trim(), '58');
+});
+
+test('every generated Fastfile tells Kiln what it built and sent', { skip: !hasRuby }, () => {
+  const cases = [
+    generateSetup(flutter, { checks: true, ios: true, android: true }).fastfile!,
+    generateSetup({ ...flutter, kind: 'ios', android: undefined, flavors: [] }, { checks: true, ios: true, android: false }).fastfile!,
+    generateSetup({ ...flutter, kind: 'android', ios: undefined, flavors: [] }, { checks: true, ios: false, android: true }).fastfile!,
+  ];
+  for (const fastfile of cases) {
+    assert.match(fastfile, /kiln_report\(report\.merge\(stage: 'built'\)\)/);
+    assert.ok((fastfile.match(/kiln_report\(report\.merge\(stage: 'sent'\)\)/g) ?? []).length >= 2);
+  }
+  const root = mkdtempSync(join(tmpdir(), 'kiln-report-'));
+  const report = join(root, 'report.jsonl');
+  const run = rubyHelpers(
+    cases[0],
+    ['kiln_report'],
+    "kiln_report(platform: 'ios', store: 'testflight', version: nil, build: 58, previous: 57, stage: 'sent')",
+    root,
+    report,
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const line = JSON.parse(readFileSync(report, 'utf8'));
+  assert.equal(line.build, 58);
+  assert.equal(line.stage, 'sent');
+  assert.equal('version' in line, false);
+  assert.match(line.at, /^\d{4}-\d\d-\d\dT/);
 });
 
 test('production workflows get their own files, on the release branch (#17)', async () => {

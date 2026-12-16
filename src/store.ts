@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { StoreName, StorePlatform, StoreResult } from './stores.ts';
 
 export type RunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled';
 export type RunTrigger = 'manual' | 'watch' | 'cli' | 'schedule' | 'app';
@@ -31,6 +32,20 @@ export interface RunRecord {
   artifacts: string[];
   /** The process that runs this build: the background Kiln or a "kiln run". */
   owner?: number;
+  /** What the build sent to the app stores, as its lanes reported it. */
+  stores: StoreResult[];
+}
+
+/** The newest build Kiln knows a store has, per store and track. */
+export interface StoreLatest {
+  platform: StorePlatform;
+  store: StoreName;
+  track?: string;
+  version?: string;
+  build: number;
+  at: string;
+  /** The run that sent it. */
+  runId?: number;
 }
 
 /** Another app on this Mac, such as Vox, that may follow builds and start or cancel them. */
@@ -66,6 +81,7 @@ function toRun(row: Row): RunRecord {
     finishedAt: text('finished_at'),
     artifacts: JSON.parse(String(row.artifacts ?? '[]')),
     owner: row.owner_pid === null || row.owner_pid === undefined ? undefined : Number(row.owner_pid),
+    stores: JSON.parse(String(row.stores ?? '[]')),
   };
 }
 
@@ -98,6 +114,7 @@ const COLUMNS: Record<string, string> = {
   finishedAt: 'finished_at',
   artifacts: 'artifacts',
   owner: 'owner_pid',
+  stores: 'stores',
 };
 
 /** Projects, run history, secret names and branch heads, in one SQLite file. */
@@ -157,9 +174,21 @@ export class Store {
         sha TEXT NOT NULL,
         PRIMARY KEY (project_id, branch)
       );
+      CREATE TABLE IF NOT EXISTS store_latest (
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        platform TEXT NOT NULL,
+        store TEXT NOT NULL,
+        track TEXT NOT NULL DEFAULT '',
+        version TEXT,
+        build INTEGER NOT NULL,
+        at TEXT NOT NULL,
+        run_id INTEGER,
+        PRIMARY KEY (project_id, store, track)
+      );
     `);
     const columns = (this.db.prepare('PRAGMA table_info(runs)').all() as Row[]).map((c) => c.name);
     if (!columns.includes('owner_pid')) this.db.exec('ALTER TABLE runs ADD COLUMN owner_pid INTEGER');
+    if (!columns.includes('stores')) this.db.exec("ALTER TABLE runs ADD COLUMN stores TEXT NOT NULL DEFAULT '[]'");
     this.db.exec('PRAGMA foreign_keys = ON;');
   }
 
@@ -223,7 +252,7 @@ export class Store {
     if (entries.length > 0) {
       const sets = entries.map(([key]) => `${COLUMNS[key]} = ?`).join(', ');
       const values = entries.map(([key, value]) =>
-        key === 'artifacts' ? JSON.stringify(value ?? []) : value === undefined ? null : (value as string | number),
+        key === 'artifacts' || key === 'stores' ? JSON.stringify(value ?? []) : value === undefined ? null : (value as string | number),
       );
       this.db.prepare(`UPDATE runs SET ${sets} WHERE id = ?`).run(...values, id);
     }
@@ -252,6 +281,47 @@ export class Store {
       this.db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  /** Remembers a build a store now has, unless Kiln already knows of a newer one. */
+  rememberInStore(projectId: number, entry: StoreLatest): void {
+    const track = entry.track ?? '';
+    const before = this.db
+      .prepare('SELECT build FROM store_latest WHERE project_id = ? AND store = ? AND track = ?')
+      .get(projectId, entry.store, track) as Row | undefined;
+    if (before && Number(before.build) > entry.build) return;
+    this.db
+      .prepare(
+        `INSERT INTO store_latest (project_id, platform, store, track, version, build, at, run_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (project_id, store, track) DO UPDATE SET
+           platform = excluded.platform,
+           version = CASE WHEN excluded.build = store_latest.build THEN COALESCE(excluded.version, store_latest.version) ELSE excluded.version END,
+           run_id = CASE WHEN excluded.build = store_latest.build THEN COALESCE(excluded.run_id, store_latest.run_id) ELSE excluded.run_id END,
+           build = excluded.build,
+           at = excluded.at`,
+      )
+      .run(projectId, entry.platform, entry.store, track, entry.version ?? null, entry.build, entry.at, entry.runId ?? null);
+  }
+
+  latestInStores(projectId: number): StoreLatest[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM store_latest WHERE project_id = ? ORDER BY platform, store, track')
+        .all(projectId) as Row[]
+    ).map((row) => {
+      const entry: StoreLatest = {
+        platform: row.platform as StorePlatform,
+        store: row.store as StoreName,
+        track: row.track ? String(row.track) : undefined,
+        version: row.version === null ? undefined : String(row.version),
+        build: Number(row.build),
+        at: String(row.at),
+        runId: row.run_id === null ? undefined : Number(row.run_id),
+      };
+      for (const key of Object.keys(entry) as (keyof StoreLatest)[]) if (entry[key] === undefined) delete entry[key];
+      return entry;
+    });
   }
 
   run(id: number): RunRecord | undefined {
