@@ -231,7 +231,15 @@ test('a run is only reported finished once its whole log is written', async () =
   runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
   const log = await logAtFinish;
   assert.match(log, /last-words/);
-  assert.match(log, /✓ Passed/);
+  assert.match(log, /✓ Succeeded/);
+});
+
+test('a check that works ends its log with Passed, not Succeeded', async () => {
+  const repo = makeRepo('pipelines:\n  checks:\n    steps:\n      - run: "true"\n');
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const run = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'checks', trigger: 'manual' }).id);
+  assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /✓ Passed\n/);
 });
 
 test('a workflow file not merged yet is taken from the project folder, and builds the branch it names', async () => {

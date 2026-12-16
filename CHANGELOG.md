@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A build, release or deploy that works now says **Succeeded**; a check or test still says **Passed**. Kiln goes by the workflow's name: `checks`, `test`, `lint` and `verify` are checks. This shows in the web page, the log, notifications, `kiln status` and the GitHub commit status.
 - **What reached the stores.** Every iOS and Android run shows the version and build number it sent, the store's previous newest, and when.
   - The run page says what to check in App Store Connect or Play Console, with the exact numbers filled in.
   - Kiln warns when a build was made but never reached the store, when the upload was skipped, when the number differs from `pubspec.yaml`, and when iOS and Android got different numbers from the same commit.
