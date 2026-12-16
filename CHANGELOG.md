@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Releasing: the Homebrew step waits for npm to serve a new version's download, trying again every 10 seconds for up to 10 minutes. It failed on 0.15.0 because npm listed the version a few minutes before serving the file.
+
 ## 0.15.0
 
 - `kiln run` waits for a build the background Kiln is running, and the background Kiln waits for a `kiln run`. Before, both could build at once in the same folder. The log says which run it's waiting for, and a waiting run can be cancelled.
