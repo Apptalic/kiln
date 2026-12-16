@@ -12,6 +12,7 @@ import { createWorkflow, writeNewWorkflows } from './workflows.ts';
 import { detectProject } from './detect.ts';
 import { liveDoctorInput, runDoctor } from './doctor.ts';
 import { generateSetup, secretsFor } from './generate.ts';
+import { packageName, packageVersion, shipTag, waitForNpm } from './ship.ts';
 import { postCommitStatus } from './github.ts';
 import { Runner, isDone } from './runner.ts';
 import { createSecretStore } from './secrets.ts';
@@ -201,8 +202,10 @@ async function init(args: string[]) {
     release: !has(args, 'no-release'),
     releaseBranch: flag(args, 'release-branch') ?? 'main',
   });
-  const label = { flutter: 'Flutter', ios: 'iOS', android: 'Android' }[project.kind as 'flutter' | 'ios' | 'android'];
-  console.log(`Found a ${label} app: ${project.name}`);
+  const label = { flutter: 'a Flutter app', ios: 'an iOS app', android: 'an Android app', node: 'an npm package' }[
+    project.kind as 'flutter' | 'ios' | 'android' | 'node'
+  ];
+  console.log(`Found ${label}: ${project.name}`);
   if (project.ios?.bundleId) console.log(`  iOS bundle ID      ${project.ios.bundleId}`);
   if (project.android?.packageName) console.log(`  Android package    ${project.android.packageName}`);
   if (project.flavors.length) console.log(`  Flavours           ${project.flavors.join(', ')}`);
@@ -425,6 +428,27 @@ function service(args: string[]) {
   console.log(`Open it at http://127.0.0.1:${port}/?token=${token}`);
 }
 
+async function ship(args: string[]) {
+  const [what] = args;
+  const cwd = process.cwd();
+  const log = (line: string) => console.log(line);
+  try {
+    if (what === 'tag') {
+      await shipTag({ cwd, version: flag(args, 'version'), log });
+      return;
+    }
+    if (what === 'wait-npm') {
+      const minutes = Number(flag(args, 'timeout') ?? 20);
+      if (!Number.isFinite(minutes) || minutes <= 0) fail('--timeout is a number of minutes.');
+      await waitForNpm({ name: packageName(cwd), version: flag(args, 'version') ?? packageVersion(cwd), timeoutMs: minutes * 60_000, log });
+      return;
+    }
+  } catch (error) {
+    fail((error as Error).message);
+  }
+  fail('Use kiln ship tag or kiln ship wait-npm.');
+}
+
 const HELP = `Kiln: build, test and ship apps from your own Mac.
 
   kiln                         Start Kiln and open it in your browser
@@ -443,6 +467,10 @@ const HELP = `Kiln: build, test and ship apps from your own Mac.
         [--here]                 build this folder as it is, uncommitted changes and all
   kiln secret set NAME         Save a secret (typed hidden, or piped: < file)
   kiln secret list | rm NAME   See or remove this project's secrets
+  kiln ship tag                Tag this commit with its version and push the tag, if it's new
+        [--version 1.2.0]        instead of the version in package.json
+  kiln ship wait-npm           Wait until npm serves this package's version
+        [--timeout 20]           minutes to wait
   kiln status                  Each project's latest run
   kiln doctor                  Check this Mac has what builds need
   kiln service install         Start Kiln at login, in the background
@@ -477,6 +505,9 @@ switch (command) {
     break;
   case 'secret':
     await secret(rest);
+    break;
+  case 'ship':
+    await ship(rest);
     break;
   case 'status':
     status();

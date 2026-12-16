@@ -183,3 +183,52 @@ test('an existing Fastfile is told which release lanes it lacks (#17)', () => {
   });
   assert.deepEqual(setup.missingLanes, ['android release']);
 });
+
+const npmPackage: DetectedProject = {
+  kind: 'node',
+  name: 'kiln-ci',
+  node: { packageName: 'kiln-ci', version: '0.13.0', packageManager: 'npm', checks: ['typecheck', 'build', 'test'], publishesOnTag: true },
+  flavors: [],
+  fastlane: { exists: false, lanes: [] },
+  supported: true,
+};
+
+test('an npm package gets checks on every branch, from its own scripts', () => {
+  const setup = generateSetup(npmPackage, { checks: true, ios: false, android: false });
+  const [checks] = parseConfig(setup.kilnYml).pipelines;
+  assert.equal(checks.id, 'checks');
+  assert.deepEqual(checks.branches, ['**']);
+  assert.deepEqual(
+    checks.steps.map((s) => s.run),
+    ['npm ci', 'npm run typecheck', 'npm run build', 'npm test'],
+  );
+  assert.equal(setup.fastfile, undefined);
+  assert.deepEqual(setup.workflows, {});
+});
+
+test('an npm package released by a tag gets a release workflow that tags and waits for npm', async () => {
+  const { parseWorkflow } = await import('../src/config.ts');
+  const setup = generateSetup(npmPackage, { checks: true, ios: false, android: false, release: true, releaseBranch: 'main' });
+  assert.deepEqual(Object.keys(setup.workflows), ['.kiln/workflows/npm-release.yml']);
+  const release = parseWorkflow('npm-release', setup.workflows['.kiln/workflows/npm-release.yml']);
+  assert.equal(release.title, 'Release to npm');
+  assert.deepEqual(release.branches, ['main']);
+  assert.deepEqual(release.secrets, []);
+  assert.deepEqual(
+    release.steps.map((s) => s.run),
+    ['npm ci', 'npm run typecheck', 'npm run build', 'npm test', 'kiln ship tag', 'kiln ship wait-npm'],
+  );
+});
+
+test('no npm release workflow when nothing publishes the tag, and pnpm uses its own commands', () => {
+  const pnpm: DetectedProject = {
+    ...npmPackage,
+    node: { packageName: 'tiny', version: '1.0.0', packageManager: 'pnpm', checks: ['lint', 'test'], publishesOnTag: false },
+  };
+  const setup = generateSetup(pnpm, { checks: true, ios: false, android: false, release: true });
+  assert.deepEqual(setup.workflows, {});
+  assert.deepEqual(
+    parseConfig(setup.kilnYml).pipelines[0].steps.map((s) => s.run),
+    ['pnpm install --frozen-lockfile', 'pnpm run lint', 'pnpm test'],
+  );
+});

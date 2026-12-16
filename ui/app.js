@@ -971,6 +971,7 @@ const KIND_LABEL = {
   android: 'Android app',
   expo: 'Expo app',
   'react-native': 'React Native app',
+  node: 'npm package',
   web: 'Web app',
   unknown: 'Unrecognised project',
 };
@@ -1152,6 +1153,9 @@ function addProjectView() {
       found.ios?.bundleId && ['iOS bundle ID', found.ios.bundleId],
       found.ios?.teamId && ['Apple team', found.ios.teamId],
       found.android?.packageName && ['Android package', found.android.packageName],
+      found.node && ['Package', found.node.version ? `${found.node.packageName} ${found.node.version}` : found.node.packageName],
+      found.node && ['Checks', found.node.checks.length ? found.node.checks.join(', ') : 'none in package.json'],
+      found.node && ['Publishing', found.node.publishesOnTag ? 'GitHub Actions, on a version tag' : 'Not from GitHub Actions'],
       found.flavors.length && ['Flavours', found.flavors.join(', ')],
       found.fastlane.exists && ['fastlane', `Already set up (${found.fastlane.lanes.join(', ') || 'no lanes'})`],
     ].filter(Boolean);
@@ -1219,7 +1223,15 @@ function addProjectView() {
         ),
       };
     };
-    const checks = box('checks', 'Run the tests', 'Analyze and test, by hand or before each beta.', true);
+    const isNode = found.kind === 'node';
+    const checks = isNode
+      ? box(
+          'checks',
+          'Run the checks on every branch',
+          `Installs, then runs ${found.node.checks.length ? found.node.checks.join(', ') : 'nothing yet: add a test script'} whenever a branch moves.`,
+          true,
+        )
+      : box('checks', 'Run the tests', 'Analyze and test, by hand or before each beta.', true);
     const ios = box(
       'ios',
       'iOS → TestFlight',
@@ -1232,12 +1244,21 @@ function addProjectView() {
       found.android ? `Builds ${found.android.packageName ?? 'the app'} and sends it to Play.` : 'No Android app found in this project.',
       Boolean(found.android),
     );
-    const release = box(
-      'release',
-      'Production releases',
-      'Builds and prepares App Store and Play production releases. You press the last button in each store.',
-      Boolean(found.ios || found.android),
-    );
+    const release = isNode
+      ? box(
+          'release',
+          'Release to npm',
+          found.node.publishesOnTag
+            ? 'When the release branch has a new version, Kiln tags it, GitHub Actions publishes it, and Kiln waits until npm has it.'
+            : 'Needs a GitHub Actions workflow that publishes to npm when a version tag is pushed. Publishing from this Mac is coming.',
+          found.node.publishesOnTag,
+        )
+      : box(
+          'release',
+          'Production releases',
+          'Builds and prepares App Store and Play production releases. You press the last button in each store.',
+          Boolean(found.ios || found.android),
+        );
     const releaseBranch = h('input', { value: 'main', 'aria-label': 'Branch that prepares releases', spellcheck: 'false', class: 'mono' });
     const watchText = h('input', { value: 'beta', 'aria-label': 'Branch that builds betas', spellcheck: 'false' });
     const watchSlot = h('div', { class: 'watch-slot' }, loadingSelect('Branch that builds betas'));
@@ -1296,7 +1317,9 @@ function addProjectView() {
         fill(preview, 
           h('details', {}, h('summary', {}, 'kiln.yml'), h('pre', { class: 'code' }, setup.kilnYml)),
           Object.entries(setup.workflows).map(([file, text]) => h('details', {}, h('summary', {}, file), h('pre', { class: 'code' }, text))),
-          setup.fastfile
+          isNode
+            ? null
+            : setup.fastfile
             ? h('details', {}, h('summary', {}, 'fastlane/Fastfile'), h('pre', { class: 'code' }, setup.fastfile))
             : setup.missingLanes.length
               ? h('div', { class: 'note warn' }, `Your existing Fastfile is kept. It needs these lanes: ${setup.missingLanes.join(', ')}.`)
@@ -1322,9 +1345,10 @@ function addProjectView() {
               body: { path: found.path, choices: choices(), overwrite: found.hasConfig },
             });
             await loadState();
-            location.hash = `#/p/${done.project.id}/secrets`;
+            const wrote = ['kiln.yml', ...(done.wroteWorkflows ?? []), ...(done.wroteFastfile ? ['fastlane/Fastfile'] : [])].join(', ');
+            location.hash = isNode ? `#/p/${done.project.id}` : `#/p/${done.project.id}/secrets`;
             toast(
-              `Wrote ${['kiln.yml', ...(done.wroteWorkflows ?? []), ...(done.wroteFastfile ? ['fastlane/Fastfile'] : [])].join(', ')}. Now add the keys. ` +
+              `Wrote ${wrote}.${isNode ? '' : ' Now add the keys.'} ` +
                 'Builds use these files straight away; commit and push them when you’re ready.',
             );
           } catch (e) {
@@ -1336,12 +1360,12 @@ function addProjectView() {
       `Set up ${found.name}`,
     );
     fill(body, 
-      h('div', { class: 'choices' }, checks.el, ios.el, android.el, release.el),
+      h('div', { class: 'choices' }, checks.el, isNode ? null : ios.el, isNode ? null : android.el, release.el),
       h(
         'div',
         { class: 'settings-grid' },
-        h('label', {}, h('span', { class: 'sub' }, 'Build betas whenever this branch changes'), watchSlot),
-        h('label', {}, h('span', { class: 'sub' }, 'Prepare releases whenever this branch changes'), releaseBranch),
+        isNode ? null : h('label', {}, h('span', { class: 'sub' }, 'Build betas whenever this branch changes'), watchSlot),
+        h('label', {}, h('span', { class: 'sub' }, isNode ? 'Release whenever this branch changes' : 'Prepare releases whenever this branch changes'), releaseBranch),
         flavor ? h('label', {}, h('span', { class: 'sub' }, 'Flavour to ship'), flavor) : null,
       ),
       h('h2', {}, 'What Kiln will write'),
