@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
 
 - `kiln run` waits for a build the background Kiln is running, and the background Kiln waits for a `kiln run`. Before, both could build at once in the same folder. The log says which run it's waiting for, and a waiting run can be cancelled.
 - A build, release or deploy that works now says **Succeeded**; a check or test still says **Passed**. Kiln goes by the workflow's name: `checks`, `test`, `lint` and `verify` are checks. This shows in the web page, the log, notifications, `kiln status` and the GitHub commit status.
