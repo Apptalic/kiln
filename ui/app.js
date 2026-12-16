@@ -1965,6 +1965,7 @@ async function projectView(id, tab, workflowId, mode) {
     ),
     !project.exists ? h('div', { class: 'note bad' }, 'This folder no longer exists.') : null,
     watchNote,
+    tab === 'w' || tab === 'runs' ? inStoresStrip(project) : null,
     body,
   );
 }
@@ -1977,8 +1978,114 @@ function colourLine(line) {
   return document.createTextNode(line);
 }
 
+const PLATFORM = { ios: 'iOS', android: 'Android', macos: 'macOS' };
+const STORE_STAGE = { sent: 'Sent', built: 'Built, not sent', skipped: 'Upload skipped' };
+const storeNumber = (r) => (r.version ? `${r.version} (${r.build})` : `(${r.build})`);
+const storeTime = (iso) =>
+  new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+function storesSection(view, message) {
+  if (!view || (!view.results.length && !view.warnings.length)) return null;
+  const fact = (label, value) => h('div', {}, h('dt', {}, label), h('dd', {}, String(value)));
+  const warnings = view.warnings.filter((w) => !(message ?? '').includes(w));
+  return [
+    h('h2', {}, 'Sent to the stores'),
+    warnings.map((w) => h('div', { class: `note ${w.includes('never reached') ? 'bad' : 'warn'}` }, w)),
+    h(
+      'div',
+      { class: 'stores' },
+      view.results.map((r) =>
+        h(
+          'article',
+          { class: `panel store ${r.stage}` },
+          h(
+            'div',
+            { class: 'store-head' },
+            h('div', {}, h('div', { class: 'store-name' }, r.label), h('div', { class: 'store-number' }, storeNumber(r))),
+            h('div', { class: 'store-stage' }, STORE_STAGE[r.stage] ?? r.stage),
+          ),
+          h(
+            'dl',
+            { class: 'facts' },
+            fact('Platform', PLATFORM[r.platform] ?? r.platform),
+            r.version ? fact('Version', r.version) : null,
+            fact(r.platform === 'android' ? 'Version code' : 'Build', r.build),
+            r.previous !== undefined ? fact(`${r.label} had`, r.previous) : null,
+            r.expected !== undefined ? fact('pubspec.yaml', r.expected) : null,
+            r.at ? fact(r.stage === 'sent' ? 'Sent' : 'At', storeTime(r.at)) : null,
+          ),
+          r.checks
+            ? h(
+                'div',
+                { class: 'store-checks' },
+                h('h3', {}, r.checks.title),
+                h('ol', {}, r.checks.steps.map((step) => h('li', {}, step))),
+              )
+            : null,
+        ),
+      ),
+    ),
+  ];
+}
+
+function inStoresStrip(project) {
+  const entries = project.inStores ?? [];
+  const mobile = project.app?.bundleId || project.app?.packageName;
+  if (!entries.length && !mobile) return null;
+  const results = h('div', { role: 'status' });
+  const check = h(
+    'button',
+    {
+      onclick: async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        button.textContent = 'Asking the stores…';
+        try {
+          const answer = await api(`/projects/${project.id}/stores/check`, { method: 'POST' });
+          project.inStores = answer.inStores;
+          fill(list, storeEntries(answer.inStores));
+          fill(results, answer.checks.map((c) => h('div', { class: `note ${c.ok ? 'good' : 'bad'}` }, `${c.label}: ${c.message}`)));
+        } catch (e) {
+          fill(results, h('div', { class: 'note bad' }, e.message));
+        } finally {
+          button.disabled = false;
+          button.textContent = 'Check now';
+        }
+      },
+    },
+    'Check now',
+  );
+  const list = h('dl', { class: 'facts' }, storeEntries(entries));
+  return h(
+    'div',
+    { class: 'in-stores' },
+    h('div', { class: 'in-stores-head' }, h('h2', {}, 'In the stores'), mobile ? check : null),
+    list,
+    results,
+  );
+}
+
+function storeEntries(entries) {
+  if (!entries.length) return h('p', { class: 'in-stores-empty' }, 'Kiln hasn’t seen a build reach a store yet.');
+  return entries.map((e) =>
+    h(
+      'div',
+      {},
+      h('dt', {}, e.label),
+      h('dd', {}, storeNumber(e)),
+      h(
+        'dd',
+        { class: 'in-stores-when' },
+        storeTime(e.at),
+        e.runId ? [' · ', h('a', { href: `#/run/${e.runId}` }, `run #${e.runId}`)] : ' · checked',
+      ),
+    ),
+  );
+}
+
 async function runView(id) {
   const run = await api(`/runs/${id}`);
+  let stores = run.storeView;
   navProjectId = run.projectId;
   document.title = `${run.pipeline} #${run.id} · ${run.project?.name ?? 'Kiln'} · Kiln`;
   const log = h('pre', { class: 'log', 'aria-label': 'Build log', tabindex: '0' });
@@ -2054,6 +2161,7 @@ async function runView(id) {
         h('div', {}, h('dt', {}, 'Took'), h('dd', {}, duration(current) || '—')),
         h('div', {}, h('dt', {}, 'Trigger'), h('dd', {}, TRIGGER[current.trigger] ?? current.trigger)),
       ),
+      storesSection(stores, current.message),
       current.artifacts.length
         ? [
             h('h2', {}, 'Files'),
@@ -2081,6 +2189,14 @@ async function runView(id) {
   runStream.addEventListener('run', (event) => {
     latest = JSON.parse(event.data);
     renderHead(latest);
+    if (!['queued', 'running'].includes(latest.status)) {
+      api(`/runs/${id}`)
+        .then((fresh) => {
+          stores = fresh.storeView;
+          renderHead(latest);
+        })
+        .catch(() => undefined);
+    }
   });
 
   const copy = h(

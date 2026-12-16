@@ -1,5 +1,7 @@
 import { isDone } from './runner.ts';
 import type { RunRecord, RunStatus, RunTrigger } from './store.ts';
+import { storeLabel } from './stores.ts';
+import type { StoreName, StorePlatform, StoreStage } from './stores.ts';
 
 export type AppEventType = 'kiln.run.queued' | 'kiln.run.started' | 'kiln.run.finished';
 
@@ -19,6 +21,19 @@ export interface AppRun {
   finishedAt?: string;
   seconds?: number;
   url: string;
+  /** What the build sent to the app stores. */
+  stores?: AppStoreResult[];
+}
+
+export interface AppStoreResult {
+  platform: StorePlatform;
+  store: StoreName;
+  track?: string;
+  /** Like "TestFlight" or "Play internal testing". */
+  label: string;
+  stage: StoreStage;
+  version?: string;
+  build: number;
 }
 
 export interface AppEvent {
@@ -62,6 +77,14 @@ export function appRun(run: RunRecord, names: RunNames): AppRun {
     finishedAt: run.finishedAt,
     seconds,
     url: `${names.baseUrl}/#/run/${run.id}`,
+    stores: run.stores?.length
+      ? run.stores.map(({ platform, store, track, stage, version, build }) => {
+          const entry: AppStoreResult = { platform, store, track, label: storeLabel(store, track), stage, version, build };
+          if (entry.track === undefined) delete entry.track;
+          if (entry.version === undefined) delete entry.version;
+          return entry;
+        })
+      : undefined,
   };
   for (const key of Object.keys(result) as (keyof AppRun)[]) {
     if (result[key] === undefined) delete result[key];

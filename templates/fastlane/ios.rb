@@ -8,6 +8,8 @@
 # Secrets arrive as environment variables from Kiln (your Keychain):
 #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (the .p8 file's contents)
 
+require 'json'
+require 'time'
 require 'tmpdir'
 
 IOS_BUNDLE_ID = '{{IOS_BUNDLE_ID}}'
@@ -27,6 +29,16 @@ end
 def project_args
   return { workspace: File.join(ROOT, IOS_WORKSPACE) } unless IOS_WORKSPACE.empty?
   { project: File.join(ROOT, IOS_PROJECT) }
+end
+
+# Tells Kiln what this build sent to the stores, so the run shows the exact
+# numbers and what to check. Does nothing outside Kiln.
+def kiln_report(fields)
+  path = ENV['KILN_REPORT'].to_s
+  return if path.empty?
+  File.open(path, 'a') { |file| file.puts(fields.compact.merge(at: Time.now.utc.iso8601).to_json) }
+rescue StandardError => e
+  UI.important("Couldn't tell Kiln about this build: #{e.message}")
 end
 
 def release_notes
@@ -49,10 +61,11 @@ def asc_session
   end
 end
 
-def build_ios(api_key, key_path)
-  build_number = latest_testflight_build_number(
+def build_ios(api_key, key_path, store)
+  latest = latest_testflight_build_number(
     api_key: api_key, app_identifier: IOS_BUNDLE_ID, initial_build_number: 0,
-  ) + 1
+  )
+  build_number = latest + 1
   increment_build_number(build_number: build_number, xcodeproj: File.join(ROOT, IOS_PROJECT))
   # Passed once: fastlane hands these to the export step as well.
   auth = "-allowProvisioningUpdates -authenticationKeyPath #{key_path.shellescape} " \
@@ -67,7 +80,9 @@ def build_ios(api_key, key_path)
     output_directory: File.join(ROOT, 'build', 'ios', 'ipa'),
     clean: true,
   )
-  [ipa, build_number]
+  report = { platform: 'ios', store: store, build: build_number, previous: latest }
+  kiln_report(report.merge(stage: 'built'))
+  [ipa, build_number, report]
 end
 
 platform :ios do
@@ -79,8 +94,9 @@ platform :ios do
   desc 'Build and send to TestFlight'
   lane :beta do
     asc_session do |api_key, key_path|
-      ipa, build_number = build_ios(api_key, key_path)
+      ipa, build_number, report = build_ios(api_key, key_path, 'testflight')
       upload_to_testflight(api_key: api_key, ipa: ipa, skip_waiting_for_build_processing: true)
+      kiln_report(report.merge(stage: 'sent'))
       UI.success("Build #{build_number} sent to TestFlight.")
     end
   end
@@ -90,7 +106,7 @@ platform :ios do
     submit = options[:submit] == true || options[:submit].to_s == 'true'
     phased = options[:phased] == true || options[:phased].to_s == 'true'
     asc_session do |api_key, key_path|
-      ipa, build_number = build_ios(api_key, key_path)
+      ipa, build_number, report = build_ios(api_key, key_path, 'app-store')
       notes = release_notes
       Dir.mktmpdir('kiln-metadata') do |metadata|
         upload_to_app_store(
@@ -109,6 +125,7 @@ platform :ios do
           force: true,
         )
       end
+      kiln_report(report.merge(stage: 'sent'))
       if submit
         UI.success("Build #{build_number} sent to App Store review#{phased ? ', with a phased release' : ''}.")
       else

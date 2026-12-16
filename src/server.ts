@@ -29,6 +29,7 @@ import type { SecretStore } from './secrets.ts';
 import type { UpdateChecker } from './updates.ts';
 import type { RunRecord, Store } from './store.ts';
 import type { Watcher } from './watcher.ts';
+import { storeLabel, storeView } from './stores.ts';
 
 export interface ServerOptions {
   store: Store;
@@ -235,6 +236,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         usedBy: pipelines.filter((p) => p.secrets.includes(name)).map((p) => ({ id: p.id, title: p.title })),
       })),
       runs: store.runs({ projectId: id, limit: 30 }),
+      inStores: store.latestInStores(id).map((entry) => ({ ...entry, label: storeLabel(entry.store, entry.track) })),
     };
   }
 
@@ -635,6 +637,53 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
           return send(res, 200, await testGooglePlay({ json: v.PLAY_JSON_KEY, packageName: detected.android.packageName }));
         }
       }
+      if (parts[2] === 'stores' && parts[3] === 'check' && method === 'POST') {
+        const project = store.project(id);
+        if (!project) throw new HttpError(404, 'No such project.');
+        const detected = await detectProject(project.path);
+        const saved = new Set(store.secretNames(id).map((s) => s.name));
+        const has = (names: string[]) => names.every((name) => saved.has(name));
+        const checks: { label: string; ok: boolean; message: string }[] = [];
+        const at = new Date().toISOString();
+        if (detected.ios?.bundleId) {
+          const names = ['ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_KEY_P8'];
+          if (!has(names)) {
+            checks.push({ label: 'TestFlight', ok: false, message: 'Add the App Store Connect key under Secrets first.' });
+          } else {
+            const v = await secretValues(id, names);
+            const result = await testAppStoreConnect({ keyId: v.ASC_KEY_ID, issuerId: v.ASC_ISSUER_ID, p8: v.ASC_KEY_P8, bundleId: detected.ios.bundleId });
+            if (result.latest) {
+              store.rememberInStore(id, { platform: 'ios', store: 'testflight', version: result.version, build: result.latest, at });
+            }
+            checks.push({
+              label: 'TestFlight',
+              ok: result.ok,
+              message: result.ok ? (result.latest ? `Newest build: ${result.latest}${result.version ? ` (version ${result.version})` : ''}.` : 'No builds yet.') : result.message,
+            });
+          }
+        }
+        if (detected.android?.packageName) {
+          if (!has(['PLAY_JSON_KEY'])) {
+            checks.push({ label: 'Play internal testing', ok: false, message: 'Add the Google Play key under Secrets first.' });
+          } else {
+            const v = await secretValues(id, ['PLAY_JSON_KEY']);
+            const result = await testGooglePlay({ json: v.PLAY_JSON_KEY, packageName: detected.android.packageName });
+            if (result.latest) {
+              store.rememberInStore(id, { platform: 'android', store: 'play', track: 'internal', build: result.latest, at });
+            }
+            checks.push({
+              label: 'Play internal testing',
+              ok: result.ok,
+              message: result.ok ? (result.latest ? `Newest version code: ${result.latest}.` : 'No releases yet.') : result.message,
+            });
+          }
+        }
+        if (!checks.length) throw new HttpError(400, 'Kiln found no iOS or Android app in this project to look up.');
+        return send(res, 200, {
+          checks,
+          inStores: store.latestInStores(id).map((entry) => ({ ...entry, label: storeLabel(entry.store, entry.track) })),
+        });
+      }
       if (parts[2] === 'secrets' && parts[3]) {
         const name = parts[3];
         if (!SECRET_NAME.test(name)) throw new HttpError(400, 'Secret names are UPPER_CASE, like ASC_KEY_ID.');
@@ -663,7 +712,17 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       const run = store.run(id);
       if (!run) throw new HttpError(404, 'No such run.');
       if (parts.length === 2 && method === 'GET') {
-        return send(res, 200, { ...run, project: store.project(run.projectId) });
+        const others = run.commit
+          ? store
+              .runs({ projectId: run.projectId, limit: 50 })
+              .filter((other) => other.id !== run.id && other.commit === run.commit)
+              .flatMap((other) => other.stores)
+          : [];
+        return send(res, 200, {
+          ...run,
+          project: store.project(run.projectId),
+          storeView: storeView(run.status, run.stores, others),
+        });
       }
       if (parts[2] === 'events' && method === 'GET') return streamEvents(req, res, id);
       if (parts[2] === 'log' && method === 'GET') {

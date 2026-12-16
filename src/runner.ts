@@ -12,6 +12,8 @@ import { CONFIG_FILE, loadConfig, readConfig, WORKFLOWS_DIR } from './config.ts'
 import type { Pipeline } from './config.ts';
 import { createMasker, stripColours } from './mask.ts';
 import type { Project, RunRecord, RunStatus, RunTrigger, Store } from './store.ts';
+import { logReports, parseReports, pubspecVersion, storeLabel, storeLine, storeWarnings, summarise } from './stores.ts';
+import type { StoreResult } from './stores.ts';
 
 const run = promisify(execFile);
 
@@ -111,7 +113,7 @@ async function borrowUnpushed(projectPath: string, checkout: string): Promise<st
 export class Runner extends EventEmitter {
   private readonly queue: number[] = [];
   private readonly here = new Set<number>();
-  private active?: { runId: number; child?: ChildProcess; cancelled: boolean; timedOut: boolean };
+  private active?: { runId: number; child?: ChildProcess; cancelled: boolean; timedOut: boolean; cwd?: string };
   private busy = false;
   private readonly seen = new Map<number, string>();
   private primed = false;
@@ -142,6 +144,11 @@ export class Runner extends EventEmitter {
 
   logPath(runId: number): string {
     return join(this.options.home, 'logs', `${runId}.log`);
+  }
+
+  /** Where a build's lanes write what they sent to the stores: $KILN_REPORT. */
+  reportPath(runId: number): string {
+    return join(this.options.home, 'reports', `${runId}.jsonl`);
   }
 
   artifactsDir(runId: number): string {
@@ -222,6 +229,7 @@ export class Runner extends EventEmitter {
     const ownedBy = (ids: Set<number>, id: string) => !/^\d+$/.test(id) || ids.has(Number(id)) || Number(id) === this.active?.runId;
     leftovers('logs', (name) => ownedBy(runIds, name.replace(/\.log$/, '')));
     leftovers('artifacts', (name) => ownedBy(runIds, name));
+    leftovers('reports', (name) => ownedBy(runIds, name.replace(/\.jsonl$/, '')));
     leftovers('workspaces', (name) => !/^\d+$/.test(name) || projectIds.has(Number(name)));
   }
 
@@ -357,10 +365,18 @@ export class Runner extends EventEmitter {
     if (!queued || !project) return;
 
     await mkdir(join(this.options.home, 'logs'), { recursive: true });
+    await mkdir(join(this.options.home, 'reports'), { recursive: true });
+    rmSync(this.reportPath(runId), { force: true });
     const log = createWriteStream(this.logPath(runId), { flags: 'a' });
+    const said: string[] = [];
+    let partial = '';
     const write = (text: string) => {
       log.write(text);
       this.emit('log', { runId, text } satisfies LogEvent);
+      const lines = (partial + text).split('\n');
+      partial = lines.pop() ?? '';
+      if (partial.length > 4096) partial = '';
+      for (const line of lines) if (/ sent to |rolling out on Play|draft production release/.test(line)) said.push(line);
     };
     this.active = { runId, cancelled: false, timedOut: false };
     this.emit('run', store.updateRun(runId, { status: 'running', startedAt: new Date().toISOString() }));
@@ -374,6 +390,11 @@ export class Runner extends EventEmitter {
     } finally {
       this.here.delete(runId);
     }
+    try {
+      outcome = this.storeResults(queued, project, outcome, [...said, partial].join('\n'), write);
+    } catch (error) {
+      write(`\nKiln couldn't record what reached the stores: ${(error as Error).message}\n`);
+    }
     await new Promise<void>((resolve) => log.end(resolve));
     const record = this.finish(runId, outcome.status, outcome.extra);
     this.notify(record, project);
@@ -383,6 +404,66 @@ export class Runner extends EventEmitter {
       // A status post failing must not fail the build.
     }
     this.pruneQuietly();
+  }
+
+  /**
+   * Reads what the lanes reported sending to the stores, fills in the
+   * version from pubspec.yaml, says it in the log and keeps it on the run.
+   */
+  private storeResults(
+    queued: RunRecord,
+    project: Project,
+    outcome: Outcome,
+    said: string,
+    write: (text: string) => void,
+  ): Outcome {
+    const { store } = this.options;
+    const file = this.reportPath(queued.id);
+    let reports: StoreResult[] = [];
+    try {
+      if (existsSync(file)) reports = parseReports(readFileSync(file, 'utf8'));
+      rmSync(file, { force: true });
+    } catch {
+      // A report Kiln can't read leaves the run as it was.
+    }
+    if (!reports.length) reports = logReports(said);
+    if (!reports.length) return outcome;
+    const cwd = this.active?.cwd;
+    const pubspecFile = cwd ? join(cwd, 'pubspec.yaml') : '';
+    const pubspec = pubspecFile && existsSync(pubspecFile) ? pubspecVersion(readFileSync(pubspecFile, 'utf8')) : undefined;
+    const results = summarise(reports).map((r) => ({
+      ...r,
+      ...(r.version === undefined && pubspec ? { version: pubspec.version } : {}),
+      ...(r.expected === undefined && pubspec?.build !== undefined ? { expected: pubspec.build } : {}),
+      at: r.at ?? new Date().toISOString(),
+    }));
+
+    const commit = store.run(queued.id)?.commit;
+    const others = commit
+      ? store
+          .runs({ projectId: project.id, limit: 50 })
+          .filter((run) => run.id !== queued.id && run.commit === commit)
+          .flatMap((run) => run.stores)
+      : [];
+    write('\n');
+    for (const r of results) {
+      const had = r.previous === undefined ? '' : ` ${storeLabel(r.store, r.track)} had ${r.previous}.`;
+      write(`${r.stage === 'sent' ? '→' : '!'} ${storeLine(r)}.${had}\n`);
+      if (r.stage === 'sent') {
+        store.rememberInStore(project.id, {
+          platform: r.platform, store: r.store, track: r.track, version: r.version, build: r.build, at: r.at, runId: queued.id,
+        });
+      }
+    }
+    const warnings = storeWarnings(outcome.status, results, others);
+    for (const warning of warnings) write(`! ${warning}\n`);
+    store.updateRun(queued.id, { stores: results });
+    const lost = warnings.find((w) => w.includes('never reached'));
+    if (outcome.status === 'failed' && lost) {
+      const message = outcome.extra.message ? `${outcome.extra.message} ${lost}` : lost;
+      return { ...outcome, extra: { ...outcome.extra, message } };
+    }
+    return outcome;
   }
 
   private async build(
@@ -406,6 +487,7 @@ export class Runner extends EventEmitter {
         write(`${borrowed.join(' and ')} ${borrowed.length > 1 ? 'aren’t' : 'isn’t'} pushed yet, so this build uses the copy in the project folder.\n`);
       }
     }
+    if (this.active) this.active.cwd = cwd;
     const commit = await this.git(cwd, ['rev-parse', 'HEAD']).catch(() => '');
     const commitMessage = await this.git(cwd, ['log', '-1', '--format=%s']).catch(() => '');
     store.updateRun(runId, { commit: commit || undefined, commitMessage: commitMessage || undefined });
@@ -448,6 +530,7 @@ export class Runner extends EventEmitter {
       KILN_BRANCH: branch,
       KILN_COMMIT: commit,
       KILN_BIN: this.kilnBin(),
+      KILN_REPORT: this.reportPath(runId),
     };
 
     const deadline = Date.now() + pipeline.timeoutMinutes * 60_000;

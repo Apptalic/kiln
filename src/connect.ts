@@ -9,6 +9,23 @@ const exec = promisify(execFile);
 export interface ConnectionResult {
   ok: boolean;
   message: string;
+  /** The store's newest build number or version code, when it has one. */
+  latest?: number;
+  /** The version that build belongs to, when the store said. */
+  version?: string;
+}
+
+/** TestFlight's newest build, from fastlane's latest_testflight_build_number output. */
+export function testflightLatest(stdout: string): { latest?: number; version?: string } {
+  const build = Number(stdout.match(/Result:\s*(\d+)/)?.[1] ?? 0);
+  const version = stdout.match(/Latest upload for version (\S+) on/)?.[1];
+  return build ? { latest: build, version } : {};
+}
+
+/** Play's newest version code on a track, from google_play_track_version_codes output. */
+export function playLatest(stdout: string): number | undefined {
+  const codes = stdout.match(/Result:\s*\[([^\]]*)\]/)?.[1] ?? '';
+  return codes.split(',').map((c) => Number(c.trim())).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => b - a)[0];
 }
 
 export interface KeyAlias {
@@ -86,12 +103,14 @@ export async function testAppStoreConnect(input: {
         ['run', 'latest_testflight_build_number', `app_identifier:${input.bundleId}`, `api_key_path:${keyFile}`, 'initial_build_number:0'],
         { env: UTF8_ENV, timeout: 120_000, cwd: dir },
       );
-      const build = stdout.match(/Result:\s*(\d+)/)?.[1];
+      const { latest, version } = testflightLatest(stdout);
       return {
         ok: true,
-        message: build && build !== '0'
-          ? `Connected. TestFlight’s latest build of ${input.bundleId} is ${build}, so the next one will be ${Number(build) + 1}.`
+        message: latest
+          ? `Connected. TestFlight’s latest build of ${input.bundleId} is ${latest}, so the next one will be ${latest + 1}.`
           : `Connected. ${input.bundleId} has no TestFlight builds yet.`,
+        latest,
+        version,
       };
     } catch (error) {
       const text = `${(error as { stdout?: string }).stdout ?? ''}\n${(error as { stderr?: string }).stderr ?? ''}`;
@@ -120,9 +139,9 @@ export async function testGooglePlay(input: { json: string; packageName: string 
         ['run', 'google_play_track_version_codes', `package_name:${input.packageName}`, 'track:internal', `json_key:${keyFile}`],
         { env: UTF8_ENV, timeout: 120_000, cwd: dir },
       );
-      const codes = stdout.match(/Result:\s*\[([^\]]*)\]/)?.[1] ?? '';
-      const latest = codes.split(',').map((c) => Number(c.trim())).filter(Number.isFinite).sort((a, b) => b - a)[0];
+      const latest = playLatest(stdout);
       return {
+        latest,
         ok: true,
         message:
           (latest

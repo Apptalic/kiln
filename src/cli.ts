@@ -13,6 +13,7 @@ import { detectProject } from './detect.ts';
 import { liveDoctorInput, runDoctor } from './doctor.ts';
 import { generateSetup, secretsFor } from './generate.ts';
 import { packageName, packageVersion, shipTag, waitForNpm } from './ship.ts';
+import { statusLines } from './stores.ts';
 import { postCommitStatus } from './github.ts';
 import { Runner, isDone } from './runner.ts';
 import { createSecretStore } from './secrets.ts';
@@ -362,9 +363,7 @@ function status() {
   const { store } = services();
   for (const project of store.projects()) {
     const last = store.runs({ projectId: project.id, limit: 1 })[0];
-    console.log(
-      `${project.name.padEnd(20)} ${last ? `#${last.id} ${last.pipeline} ${last.status}` : 'no runs yet'}`,
-    );
+    for (const line of statusLines(project.name, last, store.latestInStores(project.id))) console.log(line);
   }
 }
 
