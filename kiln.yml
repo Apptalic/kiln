@@ -1,0 +1,19 @@
+# Kiln pipelines for kiln-ci, written by Kiln. Edit freely.
+# Secrets live in your Keychain; add them under Secrets in Kiln.
+# Docs: https://github.com/Apptalic/kiln
+name: kiln-ci
+pipelines:
+  checks:
+    title: Checks
+    on:
+      push: "**"
+    timeout: 30
+    steps:
+      - name: Install
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      - name: Test
+        run: npm test
