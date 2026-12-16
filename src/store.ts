@@ -106,7 +106,7 @@ export class Store {
 
   constructor(file: string) {
     mkdirSync(dirname(file), { recursive: true });
-    this.db = new DatabaseSync(file);
+    this.db = new DatabaseSync(file, { timeout: 5000 });
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS projects (
@@ -228,6 +228,30 @@ export class Store {
       this.db.prepare(`UPDATE runs SET ${sets} WHERE id = ?`).run(...values, id);
     }
     return this.run(id)!;
+  }
+
+  /**
+   * Marks a queued run as running, unless another live Kiln process is
+   * running a build: then nothing changes and that build is returned. One
+   * write transaction, so two Kilns can't both start at once.
+   */
+  claimStart(id: number, pid: number, alive: (pid: number) => boolean): RunRecord | undefined {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const running = (this.db.prepare("SELECT * FROM runs WHERE status = 'running' AND id != ?").all(id) as Row[])
+        .map(toRun)
+        .find((run) => run.owner !== undefined && run.owner !== pid && alive(run.owner));
+      if (!running) {
+        this.db
+          .prepare("UPDATE runs SET status = 'running', started_at = ? WHERE id = ?")
+          .run(now(), id);
+      }
+      this.db.exec('COMMIT');
+      return running;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   run(id: number): RunRecord | undefined {

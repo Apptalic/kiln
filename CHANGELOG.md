@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `kiln run` waits for a build the background Kiln is running, and the background Kiln waits for a `kiln run`. Before, both could build at once in the same folder. The log says which run it's waiting for, and a waiting run can be cancelled.
 - Builds no longer inherit the background Kiln's macOS service name. A project's own tests could mistake themselves for the background Kiln; Kiln's tests did when Kiln ran them.
 - Kiln tests and releases itself: its checks run in Kiln on a Mac for every branch, and GitHub Actions keeps only the Linux tests.
 
