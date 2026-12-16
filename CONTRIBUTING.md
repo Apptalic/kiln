@@ -34,14 +34,13 @@ Please don't open public issues for security problems. See [SECURITY.md](SECURIT
 
 ## Releasing
 
-Releases run in GitHub Actions ([`release.yml`](.github/workflows/release.yml)):
+Kiln releases itself. Kiln's own `.kiln/workflows/npm-release.yml` runs on `main` in Kiln, and GitHub Actions ([`release.yml`](.github/workflows/release.yml)) does the publishing:
 
-1. Bump the version in `package.json` (`npm version 0.6.0 --no-git-tag-version`) and rename the changelog's `## Unreleased` heading to `## 0.6.0`.
-2. Commit, push to `main`, then tag and push the tag:
-   ```bash
-   git tag v0.6.0 && git push origin v0.6.0
-   ```
-3. The workflow checks the tag matches `package.json` and the changelog, runs the tests, publishes to npm, waits for npm to serve it, points the Homebrew formula at it, and creates the GitHub release. Re-running it is safe: steps already done are skipped.
+1. In a pull request, bump the version in `package.json` (`npm version 0.6.0 --no-git-tag-version`) and rename the changelog's `## Unreleased` heading to `## 0.6.0`.
+2. Merge it. Kiln runs the checks, tags `v0.6.0` and pushes the tag, then waits until npm serves the new version.
+3. The tag starts `release.yml`, which checks the tag matches `package.json` and the changelog, runs the tests, publishes to npm, waits for npm to serve it, points the Homebrew formula at it, and creates the GitHub release. Re-running it is safe: steps already done are skipped.
+
+Without Kiln, tag by hand after merging: `git tag v0.6.0 && git push origin v0.6.0`.
 
 npm trusts this workflow directly (Trusted Publishing), so no npm token is stored. The Homebrew tap is updated with the `TAP_DEPLOY_KEY` secret, a deploy key with write access to [Apptalic/homebrew-tap](https://github.com/Apptalic/homebrew-tap) only.
 

@@ -85,6 +85,7 @@ From the terminal, `kiln init` does step 2 the same way.
 | Flutter | Tests, TestFlight, Play internal testing, App Store and Play production |
 | Native iOS (Swift / Objective-C) | Tests, TestFlight, App Store |
 | Native Android (Kotlin / Java) | Tests, Play internal testing, Play production |
+| npm packages | Checks on every branch, releases to npm (see [Releasing npm packages](#releasing-npm-packages)) |
 | React Native, Expo, web | Not yet ([#10](https://github.com/Apptalic/kiln/issues/10), [#14](https://github.com/Apptalic/kiln/issues/14)). Write `kiln.yml` by hand for now. |
 
 **Check my Mac** (in the sidebar, or `kiln doctor`) checks that Xcode, Flutter, fastlane, CocoaPods, Java and the Android SDK are ready for your projects, that there's enough disk space, and that git can fetch each project in the background, and gives the exact fix for anything that isn't.
@@ -189,6 +190,18 @@ To let Kiln go further, add options to the step's command in the workflow:
 
 An existing Fastfile is kept. Kiln tells you if it lacks the `release` lanes, and the ones in its templates (`templates/fastlane/`) show what they do.
 
+## Releasing npm packages
+
+For an npm package, Kiln runs the package's own `typecheck`, `lint`, `build` and `test` scripts on every branch. If a GitHub Actions workflow in the repo publishes to npm when a version tag is pushed, Kiln also writes `.kiln/workflows/npm-release.yml`, which runs on `main`:
+
+1. The same checks.
+2. `kiln ship tag`: if `package.json` has a version that isn't tagged yet, Kiln checks `CHANGELOG.md` has a `## 1.2.0` section, tags the commit `v1.2.0` and pushes the tag with your Mac's own git access. A version that's already tagged is left alone, so merges that don't bump the version release nothing.
+3. `kiln ship wait-npm`: the tag starts your GitHub Actions release. Kiln waits until npm serves the new version, so a green run means it's out.
+
+npm publishes from GitHub Actions, so no npm token is kept on your Mac, and the package keeps npm's provenance badge. To release, bump the version (`npm version 1.2.0 --no-git-tag-version`), rename `## Unreleased` in the changelog, and merge.
+
+Builds can call `kiln` themselves: Kiln puts the Kiln that's running the build first on the PATH.
+
 ## How builds run
 
 - **A separate copy of your repo:** each run checks out the branch into Kiln's own copy, `~/.kiln/workspaces`, so a build never touches the folder you're working in.
@@ -257,6 +270,8 @@ Each event is named `kiln.run.queued`, `kiln.run.started` or `kiln.run.finished`
 | `kiln run PIPELINE [--branch B] [--here]` | Run now and print the log |
 | `kiln secret set NAME` | Save a secret. Typed hidden, or piped: `kiln secret set ASC_KEY_P8 < AuthKey.p8` |
 | `kiln secret list` / `kiln secret rm NAME` | See or remove secrets |
+| `kiln ship tag [--version 1.2.0]` | Tag this commit with its version and push the tag, if that version isn't tagged yet |
+| `kiln ship wait-npm [--timeout 20]` | Wait until npm serves this package's version |
 | `kiln status` | Each project's latest run |
 | `kiln doctor` | Check this Mac has what builds need, with fixes |
 | `kiln service install` / `uninstall` | Start Kiln at login, or stop doing so |

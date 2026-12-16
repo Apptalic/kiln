@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 
-export type AppKind = 'flutter' | 'ios' | 'android' | 'react-native' | 'expo' | 'web' | 'unknown';
+export type AppKind = 'flutter' | 'ios' | 'android' | 'react-native' | 'expo' | 'node' | 'web' | 'unknown';
 
 export interface IosInfo {
   bundleId?: string;
@@ -22,11 +22,24 @@ export interface AndroidInfo {
   gradleFile: string;
 }
 
+export type PackageManager = 'npm' | 'pnpm' | 'yarn';
+
+export interface NodeInfo {
+  packageName: string;
+  version?: string;
+  packageManager: PackageManager;
+  /** The package's own scripts worth running as checks, in the order to run them. */
+  checks: string[];
+  /** A GitHub Actions workflow publishes to npm when a version tag is pushed. */
+  publishesOnTag: boolean;
+}
+
 export interface DetectedProject {
   kind: AppKind;
   name?: string;
   ios?: IosInfo;
   android?: AndroidInfo;
+  node?: NodeInfo;
   /** Build flavours the app is set up with, such as dev and prod. */
   flavors: string[];
   fastlane: { exists: boolean; lanes: string[] };
@@ -160,6 +173,35 @@ function readFastlane(root: string): { exists: boolean; lanes: string[] } {
   return { exists: true, lanes: [...new Set(lanes)].sort() };
 }
 
+const WEB_FRAMEWORKS = ['next', 'vite', 'react-scripts', 'nuxt', '@sveltejs/kit', 'astro', '@angular/core', 'gatsby', '@remix-run/react'];
+const CHECK_SCRIPTS = ['typecheck', 'lint', 'build', 'test'];
+const NPM_PLACEHOLDER_TEST = /no test specified/;
+
+function publishesOnTag(root: string): boolean {
+  const dir = join(root, '.github', 'workflows');
+  if (!isDir(dir)) return false;
+  return readdirSync(dir)
+    .filter((name) => /\.ya?ml$/.test(name))
+    .some((name) => {
+      const text = read(join(dir, name)) ?? '';
+      return /^\s*tags:/m.test(text) && /\b(npm|pnpm|yarn)\s+publish\b/.test(text);
+    });
+}
+
+function readNode(
+  root: string,
+  pkg: { name?: string; version?: string; scripts?: Record<string, string> },
+): NodeInfo {
+  const scripts = pkg.scripts ?? {};
+  return {
+    packageName: pkg.name ?? basename(root),
+    version: pkg.version,
+    packageManager: existsSync(join(root, 'pnpm-lock.yaml')) ? 'pnpm' : existsSync(join(root, 'yarn.lock')) ? 'yarn' : 'npm',
+    checks: CHECK_SCRIPTS.filter((name) => scripts[name] && !(name === 'test' && NPM_PLACEHOLDER_TEST.test(scripts[name]))),
+    publishesOnTag: publishesOnTag(root),
+  };
+}
+
 /** Looks at a project folder and works out what kind of app it is. */
 export async function detectProject(root: string): Promise<DetectedProject> {
   const pubspec = read(join(root, 'pubspec.yaml'));
@@ -169,7 +211,17 @@ export async function detectProject(root: string): Promise<DetectedProject> {
     } catch {
       return undefined;
     }
-  })() as { name?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> } | undefined;
+  })() as
+    | {
+        name?: string;
+        version?: string;
+        private?: boolean;
+        bin?: unknown;
+        scripts?: Record<string, string>;
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      }
+    | undefined;
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const fastlane = readFastlane(root);
 
@@ -177,6 +229,7 @@ export async function detectProject(root: string): Promise<DetectedProject> {
   let name: string | undefined;
   let ios: IosInfo | undefined;
   let android: AndroidInfo | undefined;
+  let node: NodeInfo | undefined;
 
   if (pubspec && /^\s*flutter:\s*$/m.test(pubspec)) {
     kind = 'flutter';
@@ -197,6 +250,10 @@ export async function detectProject(root: string): Promise<DetectedProject> {
       name = basename(ios.project ?? '', '.xcodeproj') || undefined;
     } else if (android) {
       kind = 'android';
+    } else if (pkg && (pkg.bin || (pkg.private !== true && !WEB_FRAMEWORKS.some((name) => deps[name])))) {
+      kind = 'node';
+      name = pkg.name;
+      node = readNode(root, pkg);
     } else if (pkg) {
       kind = 'web';
       name = pkg.name;
@@ -211,6 +268,7 @@ export async function detectProject(root: string): Promise<DetectedProject> {
     name: name ?? basename(root),
     ios,
     android,
+    ...(node ? { node } : {}),
     flavors: kind === 'flutter' ? flavors : android?.flavors ?? [],
     fastlane,
     supported: !reason,
