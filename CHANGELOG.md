@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 
 - **npm packages.** Kiln recognises a Node.js package and sets it up from its own scripts.
   - Checks run on every branch: install, then `typecheck`, `lint`, `build` and `test`, whichever the package has. npm, pnpm and Yarn work.
