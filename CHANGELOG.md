@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Builds no longer inherit the background Kiln's macOS service name. A project's own tests could mistake themselves for the background Kiln; Kiln's tests did when Kiln ran them.
+- Kiln tests and releases itself: its checks run in Kiln on a Mac for every branch, and GitHub Actions keeps only the Linux tests.
+
 ## 0.14.0
 
 - **npm packages.** Kiln recognises a Node.js package and sets it up from its own scripts.

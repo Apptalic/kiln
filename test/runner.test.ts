@@ -422,3 +422,25 @@ test('builds can call this Kiln as kiln, whatever is on the PATH', async () => {
   assert.equal(run.status, 'passed', readFileSync(runner.logPath(run.id), 'utf8'));
   assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /found-kiln/);
 });
+
+test('a build doesn’t look like the background Kiln, so Kiln can test itself', async () => {
+  const repo = makeRepo(`pipelines:
+  build:
+    steps:
+      - name: Service name
+        run: echo "service=[\${XPC_SERVICE_NAME:-none}]"
+`);
+  const { store, runner } = setup();
+  const project = store.addProject(repo, 'Demo');
+  const before = process.env.XPC_SERVICE_NAME;
+  process.env.XPC_SERVICE_NAME = 'dev.kiln-ci';
+  try {
+    const queued = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
+    const run = await finished(runner, queued.id);
+    assert.equal(run.status, 'passed');
+    assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /service=\[none\]/);
+  } finally {
+    if (before === undefined) delete process.env.XPC_SERVICE_NAME;
+    else process.env.XPC_SERVICE_NAME = before;
+  }
+});
