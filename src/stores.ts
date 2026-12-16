@@ -1,3 +1,6 @@
+import type { RunStatus } from './store.ts';
+import { statusWord } from './words.ts';
+
 /**
  * What a build sent to the app stores. A lane writes one JSON line per stage
  * to the file named by $KILN_REPORT; Kiln keeps the result on the run and
@@ -234,7 +237,7 @@ const shortDate = (iso: string) => {
 /** A project's lines in kiln status: its latest run, then what each store has. */
 export function statusLines(name: string, last: StatusRun | undefined, latest: StatusLatest[]): string[] {
   const indent = ' '.repeat(21);
-  const run = last ? `#${last.id} ${last.pipeline} ${last.status}` : 'no runs yet';
+  const run = last ? `#${last.id} ${last.pipeline} ${statusWord(last.status as RunStatus, last.pipeline).toLowerCase()}` : 'no runs yet';
   const sent = last?.stores.length ? ` · ${last.stores.map(storeLine).join(' · ')}` : '';
   const lines = [`${name.padEnd(20)} ${run}${sent}`];
   for (const warning of last ? storeWarnings(last.status, last.stores) : []) lines.push(`${indent}! ${warning}`);

@@ -18,6 +18,8 @@ const STATUS = {
   failed: ['✗', 'Failed'],
   cancelled: ['■', 'Cancelled'],
 };
+// Checks and tests pass; builds, releases and deploys succeed. Same rule as src/words.ts.
+const CHECK_PATTERN = /(^|[-_\s])(checks?|tests?|lint|verify)($|[-_\s])/i;
 // Line icons on a 24px grid, drawn with the current text colour.
 const ICONS = {
   play: '<path d="M7 4.5v15l12-7.5z"/>',
@@ -104,7 +106,8 @@ function toast(text) {
 }
 
 function status(run, big = false) {
-  const [glyph, label] = STATUS[run.status] ?? ['?', run.status];
+  const [glyph, word] = STATUS[run.status] ?? ['?', run.status];
+  const label = run.status === 'passed' && !CHECK_PATTERN.test(run.pipeline ?? '') ? 'Succeeded' : word;
   return h(
     'span',
     { class: `status ${run.status}${big ? ' big' : ''}` },

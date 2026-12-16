@@ -12,6 +12,7 @@ import { CONFIG_FILE, loadConfig, readConfig, WORKFLOWS_DIR } from './config.ts'
 import type { Pipeline } from './config.ts';
 import { createMasker, stripColours } from './mask.ts';
 import type { Project, RunRecord, RunStatus, RunTrigger, Store } from './store.ts';
+import { statusWord } from './words.ts';
 import { logReports, parseReports, pubspecVersion, storeLabel, storeLine, storeWarnings, summarise } from './stores.ts';
 import type { StoreResult } from './stores.ts';
 
@@ -566,7 +567,7 @@ export class Runner extends EventEmitter {
     }
 
     const artifacts = await keep();
-    write('\n✓ Passed\n');
+    write(`\n✓ ${statusWord('passed', pipeline.id)}\n`);
     return { status: 'passed', extra: { artifacts } };
   }
 
@@ -677,7 +678,7 @@ export class Runner extends EventEmitter {
 
   private notify(record: RunRecord, project: Project) {
     if (this.options.notify === false || process.platform !== 'darwin') return;
-    const outcome = record.status === 'passed' ? 'passed' : record.status === 'cancelled' ? 'was cancelled' : 'failed';
+    const outcome = record.status === 'cancelled' ? 'was cancelled' : statusWord(record.status, record.pipeline).toLowerCase();
     const text = `${record.pipeline} ${outcome}`.replace(/"/g, "'");
     const title = `Kiln · ${project.name}`.replace(/"/g, "'");
     execFile('osascript', ['-e', `display notification "${text}" with title "${title}"`], () => undefined);
