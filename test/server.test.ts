@@ -24,7 +24,7 @@ let sharedRunner: Runner;
 
 function call(
   path: string,
-  options: { method?: string; host?: string; cookie?: boolean; kiln?: boolean; body?: unknown } = {},
+  options: { method?: string; host?: string; cookie?: boolean; kiln?: boolean; body?: unknown; bearer?: string } = {},
 ): Promise<{ status: number; body: string; headers: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
     const payload = options.body === undefined ? undefined : JSON.stringify(options.body);
@@ -38,6 +38,7 @@ function call(
           Host: options.host ?? `127.0.0.1:${port}`,
           ...(options.cookie === false ? {} : { Cookie: `kiln_token=${TOKEN}` }),
           ...(options.kiln ? { 'X-Kiln': '1' } : {}),
+          ...(options.bearer ? { Authorization: `Bearer ${options.bearer}` } : {}),
           ...(payload ? { 'Content-Type': 'application/json' } : {}),
         },
       },
@@ -170,10 +171,11 @@ test('restarting needs the background service', async () => {
   assert.equal(JSON.parse((await call('/api/state')).body).restartable, false);
 });
 
-function readEvents(path: string, until: (text: string) => boolean): Promise<string> {
+function readEvents(path: string, until: (text: string) => boolean, bearer?: string): Promise<string> {
   return new Promise((resolve, reject) => {
+    const auth = bearer ? { Authorization: `Bearer ${bearer}` } : { Cookie: `kiln_token=${TOKEN}` };
     const req = request(
-      { host: '127.0.0.1', port, path, headers: { Host: `127.0.0.1:${port}`, Cookie: `kiln_token=${TOKEN}` } },
+      { host: '127.0.0.1', port, path, headers: { Host: `127.0.0.1:${port}`, ...auth } },
       (res) => {
         let text = '';
         res.on('data', (chunk) => {
@@ -252,4 +254,80 @@ test('workflows can be duplicated, edited and deleted from the page', async () =
   assert.deepEqual(detail.pipelines.map((p: { id: string }) => p.id), ['build']);
   const last = await call(`${path}/build`, { method: 'DELETE', kiln: true });
   assert.equal(last.status, 400);
+});
+
+async function connectApp(name = 'Vox'): Promise<{ id: number; token: string }> {
+  const created = await call('/api/apps', { method: 'POST', kiln: true, body: { name } });
+  assert.equal(created.status, 201);
+  const body = JSON.parse(created.body);
+  return { id: body.app.id, token: body.token };
+}
+
+test('connected apps are added from the page, listed without their tokens, and removed', async () => {
+  const { id, token } = await connectApp();
+  const list = await call('/api/apps');
+  assert.equal(list.status, 200);
+  assert.ok(JSON.parse(list.body).some((app: { id: number; name: string }) => app.id === id && app.name === 'Vox'));
+  assert.doesNotMatch(list.body, new RegExp(token));
+
+  assert.equal((await call('/api/apps', { method: 'POST', kiln: true, body: { name: '  ' } })).status, 400);
+
+  assert.equal((await call('/api/v1/state', { cookie: false, bearer: token })).status, 200);
+  assert.equal((await call(`/api/apps/${id}`, { method: 'DELETE', kiln: true })).status, 200);
+  assert.equal((await call('/api/v1/state', { cookie: false, bearer: token })).status, 401);
+});
+
+test('an app sees projects, workflows and runs, but no paths, logs or secrets', async () => {
+  const { token } = await connectApp();
+  const state = await call('/api/v1/state', { cookie: false, bearer: token });
+  assert.equal(state.status, 200);
+  const body = JSON.parse(state.body);
+  assert.equal(body.v, 1);
+  const demo = body.projects.find((p: { id: number }) => p.id === projectId);
+  assert.equal(demo.name, 'Demo');
+  assert.deepEqual(demo.pipelines, [{ id: 'build', title: 'build' }]);
+  assert.ok(Array.isArray(demo.runs));
+  assert.equal(demo.path, undefined);
+  assert.doesNotMatch(state.body, /kiln-srv-repo/);
+
+  for (const path of ['/api/state', '/api/runs', `/api/projects/${projectId}`, `/api/projects/${projectId}/secrets`]) {
+    assert.equal((await call(path, { cookie: false, bearer: token })).status, 401, path);
+  }
+  assert.equal((await call('/api/apps', { method: 'POST', cookie: false, bearer: token, body: { name: 'More' } })).status, 401);
+  assert.equal((await call('/api/v1/state', { cookie: false, bearer: 'kiln_app_nope' })).status, 401);
+  assert.equal((await call('/api/v1/state', { cookie: false })).status, 401);
+});
+
+test('an app can start a workflow and cancel the run, and hears about it on the event stream', async () => {
+  const { token } = await connectApp();
+  const heard = readEvents('/api/v1/events', (text) => text.includes('kiln.run.queued'), token);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  assert.equal(
+    (await call(`/api/v1/projects/${projectId}/runs`, { method: 'POST', cookie: false, bearer: token, body: { pipeline: 'nope' } })).status,
+    400,
+  );
+  const started = await call(`/api/v1/projects/${projectId}/runs`, {
+    method: 'POST',
+    cookie: false,
+    bearer: token,
+    body: { pipeline: 'build' },
+  });
+  assert.equal(started.status, 201);
+  const run = JSON.parse(started.body);
+  assert.equal(run.trigger, 'app');
+  assert.equal(run.pipeline.id, 'build');
+
+  const text = await heard;
+  const data = JSON.parse(text.split('event: kiln.run.queued\ndata: ')[1].split('\n')[0]);
+  assert.equal(data.v, 1);
+  assert.equal(data.run.project.name, 'Demo');
+
+  const fetched = await call(`/api/v1/runs/${run.id}`, { cookie: false, bearer: token });
+  assert.equal(fetched.status, 200);
+  assert.equal(JSON.parse(fetched.body).id, run.id);
+
+  const cancelled = await call(`/api/v1/runs/${run.id}/cancel`, { method: 'POST', cookie: false, bearer: token });
+  assert.equal(cancelled.status, 200);
+  assert.equal((await call('/api/v1/runs/999999', { cookie: false, bearer: token })).status, 404);
 });

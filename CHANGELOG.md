@@ -9,6 +9,11 @@
 - **`kiln ship tag`** tags the commit being built with its version and pushes the tag, if that version is new. It checks the changelog has a section for it. **`kiln ship wait-npm`** waits until npm serves the version.
 - Builds can call `kiln`: Kiln puts the Kiln running the build first on the PATH, ahead of any other install.
 - Kiln releases itself this way: merging a new version to `main` tags it in Kiln, and GitHub Actions publishes it.
+- **Connected apps.** Apps on your Mac, such as Vox, can follow your builds, start a workflow and cancel a run.
+  - Connect one under **Connected apps** in the sidebar. Kiln shows its token once and keeps only a fingerprint of it.
+  - Apps never see logs, files, secrets, commit messages or project folders.
+  - A versioned event stream (`kiln.run.queued`, `kiln.run.started`, `kiln.run.finished`) and the requests apps can make are in the README.
+  - Runs an app starts show "from an app".
 
 ## 0.13.0
 

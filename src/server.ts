@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
-import { CONFIG_FILE, ConfigError, hasConfig, loadConfig } from './config.ts';
+import { CONFIG_FILE, ConfigError, hasConfig, loadConfig, readConfig } from './config.ts';
 import { addWorkflow, deleteWorkflow, saveWorkflow, writeNewWorkflows } from './workflows.ts';
 import type { WorkflowSpec } from './workflows.ts';
 import { blockedExplanation, nodeProgram, PRIVACY_SETTINGS_URL } from './privacy.ts';
@@ -19,6 +19,7 @@ import type { RepoListing } from './github-repos.ts';
 import type { BranchList } from './branches.ts';
 import { detectProject } from './detect.ts';
 import { describeSchedule } from './schedule.ts';
+import { appEvent, appRun, EventTracker } from './events.ts';
 import { folderBytes, liveDoctorInput, runDoctor } from './doctor.ts';
 import { describeSecret, generateSetup } from './generate.ts';
 import type { SetupChoices } from './generate.ts';
@@ -115,6 +116,11 @@ function sameToken(a: string | undefined, b: string): boolean {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+function bearer(req: IncomingMessage): string | undefined {
+  const match = /^Bearer\s+(\S+)$/.exec(req.headers.authorization ?? '');
+  return match?.[1];
 }
 
 function underLaunchd(): boolean {
@@ -296,6 +302,95 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
     });
   }
 
+  function pipelineTitles(projectPath: string): Map<string, string> {
+    try {
+      return new Map(readConfig(projectPath).pipelines.map((p) => [p.id, p.title]));
+    } catch {
+      return new Map();
+    }
+  }
+
+  function namesFor(run: RunRecord, req: IncomingMessage) {
+    const project = store.project(run.projectId);
+    return {
+      projectName: project?.name ?? '',
+      pipelineTitle: (project && pipelineTitles(project.path).get(run.pipeline)) ?? run.pipeline,
+      baseUrl: `http://${req.headers.host}`,
+    };
+  }
+
+  function streamAppEvents(req: IncomingMessage, res: ServerResponse) {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+    });
+    res.write(': kiln events v1\n\n');
+    const tracker = new EventTracker();
+    const onRun = (run: RunRecord) => {
+      const type = tracker.next(run);
+      if (!type) return;
+      res.write(`event: ${type}\ndata: ${JSON.stringify(appEvent(type, run, namesFor(run, req)))}\n\n`);
+    };
+    runner.on('run', onRun);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+    req.on('close', () => {
+      clearInterval(ping);
+      runner.off('run', onRun);
+    });
+  }
+
+  /** What connected apps may do: follow builds, start a workflow, cancel a run. */
+  async function handleAppApi(req: IncomingMessage, res: ServerResponse, parts: string[]) {
+    const method = req.method ?? 'GET';
+    const id = Number(parts[1]);
+    if (parts[0] === 'state' && parts.length === 1 && method === 'GET') {
+      return send(res, 200, {
+        v: 1,
+        activeRunId: runner.busyRunId ?? null,
+        projects: store.projects().map((project) => {
+          const titles = pipelineTitles(project.path);
+          const names = (run: RunRecord) => ({
+            projectName: project.name,
+            pipelineTitle: titles.get(run.pipeline) ?? run.pipeline,
+            baseUrl: `http://${req.headers.host}`,
+          });
+          return {
+            id: project.id,
+            name: project.name,
+            pipelines: [...titles].map(([pipelineId, title]) => ({ id: pipelineId, title })),
+            runs: store.runs({ projectId: project.id, limit: 10 }).map((run) => appRun(run, names(run))),
+          };
+        }),
+      });
+    }
+    if (parts[0] === 'events' && parts.length === 1 && method === 'GET') return streamAppEvents(req, res);
+    if (parts[0] === 'projects' && parts[2] === 'runs' && parts.length === 3 && method === 'POST') {
+      if (!Number.isInteger(id) || !store.project(id)) throw new HttpError(404, 'No such project.');
+      const body = await readJson(req);
+      try {
+        const run = runner.enqueue({
+          projectId: id,
+          pipeline: String(body.pipeline ?? ''),
+          branch: typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined,
+          trigger: 'app',
+        });
+        return send(res, 201, appRun(run, namesFor(run, req)));
+      } catch (error) {
+        throw new HttpError(400, (error as Error).message);
+      }
+    }
+    if (parts[0] === 'runs' && Number.isInteger(id)) {
+      const run = store.run(id);
+      if (!run) throw new HttpError(404, 'No such run.');
+      if (parts.length === 2 && method === 'GET') return send(res, 200, appRun(run, namesFor(run, req)));
+      if (parts[2] === 'cancel' && parts.length === 3 && method === 'POST') {
+        return send(res, 200, { cancelled: runner.cancel(id) });
+      }
+    }
+    throw new HttpError(404, 'Not found.');
+  }
+
   async function handleApi(req: IncomingMessage, res: ServerResponse, path: string, url: URL) {
     const method = req.method ?? 'GET';
     if (method !== 'GET' && req.headers['x-kiln'] !== '1') {
@@ -317,6 +412,20 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       });
     }
     if (parts[0] === 'events' && method === 'GET') return streamEvents(req, res);
+    if (parts[0] === 'v1') return handleAppApi(req, res, parts.slice(1));
+    if (parts[0] === 'apps') {
+      if (parts.length === 1 && method === 'GET') return send(res, 200, store.apps());
+      if (parts.length === 1 && method === 'POST') {
+        const body = await readJson(req);
+        const name = typeof body.name === 'string' ? body.name.trim().slice(0, 60) : '';
+        if (!name) throw new HttpError(400, 'Give the app a name, such as Vox.');
+        return send(res, 201, store.connectApp(name));
+      }
+      if (parts.length === 2 && Number.isInteger(id) && method === 'DELETE') {
+        store.removeApp(id);
+        return send(res, 200, { ok: true });
+      }
+    }
     if (parts[0] === 'restart' && method === 'POST') {
       if (!underLaunchd()) {
         throw new HttpError(400, 'Kiln isn’t running in the background, so it can’t restart itself. Stop it and run kiln again.');
@@ -613,6 +722,15 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
           Location: /^#\/[\w/-]*$/.test(next) ? `/${next}` : '/',
         });
         res.end();
+        return;
+      }
+      const appToken = url.pathname.startsWith('/api/v1/') ? bearer(req) : undefined;
+      if (appToken) {
+        if (!store.appByToken(appToken)) {
+          send(res, 401, { error: 'That app token isn’t connected. Connect the app again in Kiln.' });
+          return;
+        }
+        await handleAppApi(req, res, url.pathname.split('/').filter(Boolean).slice(2));
         return;
       }
       if (!sameToken(cookie(req, 'kiln_token'), token)) {

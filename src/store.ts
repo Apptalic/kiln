@@ -1,9 +1,10 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export type RunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled';
-export type RunTrigger = 'manual' | 'watch' | 'cli' | 'schedule';
+export type RunTrigger = 'manual' | 'watch' | 'cli' | 'schedule' | 'app';
 
 export interface Project {
   id: number;
@@ -32,6 +33,17 @@ export interface RunRecord {
   owner?: number;
 }
 
+/** Another app on this Mac, such as Vox, that may follow builds and start or cancel them. */
+export interface ConnectedApp {
+  id: number;
+  name: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+const APP_TOKEN_PREFIX = 'kiln_app_';
+const fingerprint = (token: string) => createHash('sha256').update(token).digest('hex');
+
 type Row = Record<string, string | number | null>;
 
 const now = () => new Date().toISOString();
@@ -54,6 +66,15 @@ function toRun(row: Row): RunRecord {
     finishedAt: text('finished_at'),
     artifacts: JSON.parse(String(row.artifacts ?? '[]')),
     owner: row.owner_pid === null || row.owner_pid === undefined ? undefined : Number(row.owner_pid),
+  };
+}
+
+function toApp(row: Row): ConnectedApp {
+  return {
+    id: Number(row.id),
+    name: String(row.name),
+    createdAt: String(row.created_at),
+    lastUsedAt: row.last_used_at === null || row.last_used_at === undefined ? undefined : String(row.last_used_at),
   };
 }
 
@@ -122,6 +143,13 @@ export class Store {
         pipeline TEXT NOT NULL,
         last_slot TEXT NOT NULL,
         PRIMARY KEY (project_id, pipeline)
+      );
+      CREATE TABLE IF NOT EXISTS apps (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        token_sha256 TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
       );
       CREATE TABLE IF NOT EXISTS heads (
         project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -278,5 +306,32 @@ export class Store {
          ON CONFLICT (project_id, branch) DO UPDATE SET sha = excluded.sha`,
       )
       .run(projectId, branch, sha);
+  }
+
+  apps(): ConnectedApp[] {
+    return (this.db.prepare('SELECT * FROM apps ORDER BY id').all() as Row[]).map(toApp);
+  }
+
+  /** The token is shown once; Kiln keeps only its SHA-256. */
+  connectApp(name: string): { app: ConnectedApp; token: string } {
+    const token = APP_TOKEN_PREFIX + randomBytes(32).toString('base64url');
+    const result = this.db
+      .prepare('INSERT INTO apps (name, token_sha256, created_at) VALUES (?, ?, ?)')
+      .run(name, fingerprint(token), now());
+    const row = this.db.prepare('SELECT * FROM apps WHERE id = ?').get(Number(result.lastInsertRowid)) as Row;
+    return { app: toApp(row), token };
+  }
+
+  appByToken(token: string): ConnectedApp | undefined {
+    if (!token.startsWith(APP_TOKEN_PREFIX)) return undefined;
+    const row = this.db.prepare('SELECT * FROM apps WHERE token_sha256 = ?').get(fingerprint(token)) as Row | undefined;
+    if (!row) return undefined;
+    const usedAt = now();
+    this.db.prepare('UPDATE apps SET last_used_at = ? WHERE id = ?').run(usedAt, Number(row.id));
+    return toApp({ ...row, last_used_at: usedAt });
+  }
+
+  removeApp(id: number): void {
+    this.db.prepare('DELETE FROM apps WHERE id = ?').run(id);
   }
 }

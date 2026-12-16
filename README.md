@@ -211,6 +211,53 @@ Builds can call `kiln` themselves: Kiln puts the Kiln that's running the build f
 - **Awake:** the Mac stays awake while a build runs.
 - **Tidy:** Kiln keeps the logs and files of each project's latest 20 finished runs and deletes older ones, so it doesn't fill your disk. Change the number with `"keepRuns"` in `~/.kiln/settings.json`. Check my Mac shows how much space Kiln uses.
 
+## Connected apps
+
+Other apps on your Mac, such as Vox, can follow your builds, start a workflow and cancel a run. Open **Connected apps** in Kiln's sidebar, type the app's name and press **Connect**. Kiln shows a token once; paste it into the app. Remove the app to take its access away.
+
+An app can't read logs, files, secrets, commit messages or your project folders, and it can't connect more apps.
+
+The app sends its token as `Authorization: Bearer kiln_app_…` to `http://127.0.0.1:4400` (or the port in `~/.kiln/settings.json`):
+
+| Request | What it does |
+|---|---|
+| `GET /api/v1/state` | Projects, their workflows and their last 10 runs |
+| `GET /api/v1/events` | A live stream of [server-sent events](https://developer.mozilla.org/docs/Web/API/Server-sent_events), below |
+| `POST /api/v1/projects/ID/runs` | Start a workflow. Body: `{"pipeline": "ios-beta", "branch": "beta"}`; the branch is optional |
+| `GET /api/v1/runs/ID` | One run |
+| `POST /api/v1/runs/ID/cancel` | Cancel a run |
+
+Each event is named `kiln.run.queued`, `kiln.run.started` or `kiln.run.finished`, and its data is JSON:
+
+```json
+{
+  "v": 1,
+  "type": "kiln.run.finished",
+  "at": "2026-12-16T10:05:31.000Z",
+  "run": {
+    "id": 12,
+    "status": "failed",
+    "trigger": "watch",
+    "project": { "id": 3, "name": "Soma" },
+    "pipeline": { "id": "ios-beta", "title": "iOS beta (TestFlight)" },
+    "branch": "beta",
+    "commit": "0123456",
+    "failedStep": "Build and send to TestFlight",
+    "message": "Step \"Build and send to TestFlight\" failed (exit code 1).",
+    "queuedAt": "2026-12-16T10:00:00.000Z",
+    "startedAt": "2026-12-16T10:01:00.000Z",
+    "finishedAt": "2026-12-16T10:05:30.000Z",
+    "seconds": 270,
+    "url": "http://127.0.0.1:4400/#/run/12"
+  }
+}
+```
+
+- `status` is `queued`, `running`, `passed`, `failed` or `cancelled`.
+- `trigger` is `manual`, `watch`, `schedule`, `cli` or `app`.
+- Fields with no value are left out. `message` is one line of at most 200 characters.
+- `v` changes only when a field changes meaning or goes away. New fields can be added in version 1, so ignore ones you don't know.
+
 ## Commands
 
 | Command | What it does |
@@ -235,6 +282,7 @@ Builds can call `kiln` themselves: Kiln puts the Kiln that's running the build f
 
 - **Only your own Mac can reach it.** Kiln listens on `127.0.0.1` and answers only to `localhost`, which blocks DNS rebinding.
 - **A private token** is needed to open the UI. It's stored in a cookie the page can't read, and changes need an extra header that other sites can't send.
+- **Connected apps** each get their own token, which reaches only the `/api/v1/` requests above. Kiln stores just its SHA-256, so a token can't be read back out of `~/.kiln`.
 - **Secrets** live in the macOS Keychain. Elsewhere they go in a file only your user can read. Kiln never shows a saved secret again.
 - **Your own commands:** pipelines run shell commands as you. Only add repositories you trust, just as you would with any CI runner.
 
