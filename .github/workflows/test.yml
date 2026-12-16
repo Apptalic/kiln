@@ -15,11 +15,8 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         node: [24, 26]
-        # GitHub's macOS machines are scarce and jobs can queue for a long
-        # time, so macOS runs once, on the Node version releases are built with.
-        include:
-          - os: macos-latest
-            node: 24
+        # macOS is tested by Kiln itself, on a Mac, for every branch
+        # (kiln.yml). GitHub's macOS machines are too scarce to wait for.
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5

@@ -1,0 +1,21 @@
+# Releases to npm whenever the branch below moves and package.json has a new version.
+# Kiln tags the version, your GitHub Actions release workflow publishes it, and
+# this run waits until npm serves it. A version already tagged is left alone.
+# Written by Kiln; edit freely. Docs: https://github.com/Apptalic/kiln
+title: Release to npm
+on:
+  push: main
+timeout: 45
+steps:
+  - name: Install
+    run: npm ci
+  - name: Typecheck
+    run: npm run typecheck
+  - name: Build
+    run: npm run build
+  - name: Test
+    run: npm test
+  - name: Tag the new version
+    run: kiln ship tag
+  - name: Wait for npm
+    run: kiln ship wait-npm
