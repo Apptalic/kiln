@@ -490,20 +490,23 @@ test('a build doesn’t look like the background Kiln, so Kiln can test itself',
   build:
     steps:
       - name: Service name
-        run: echo "service=[\${XPC_SERVICE_NAME:-none}]"
+        run: echo "service=[\${XPC_SERVICE_NAME:-none}] background=[\${KILN_SERVICE:-none}]"
 `);
   const { store, runner } = setup();
   const project = store.addProject(repo, 'Demo');
-  const before = process.env.XPC_SERVICE_NAME;
+  const before = { xpc: process.env.XPC_SERVICE_NAME, kiln: process.env.KILN_SERVICE };
   process.env.XPC_SERVICE_NAME = 'dev.kiln-ci';
+  process.env.KILN_SERVICE = '1';
   try {
     const queued = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
     const run = await finished(runner, queued.id);
     assert.equal(run.status, 'passed');
-    assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /service=\[none\]/);
+    assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /service=\[none\] background=\[none\]/);
   } finally {
-    if (before === undefined) delete process.env.XPC_SERVICE_NAME;
-    else process.env.XPC_SERVICE_NAME = before;
+    if (before.xpc === undefined) delete process.env.XPC_SERVICE_NAME;
+    else process.env.XPC_SERVICE_NAME = before.xpc;
+    if (before.kiln === undefined) delete process.env.KILN_SERVICE;
+    else process.env.KILN_SERVICE = before.kiln;
   }
 });
 

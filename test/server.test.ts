@@ -166,15 +166,17 @@ test('tells the page when a newer Kiln is out', async () => {
 
 test('restarting needs the background service', async () => {
   // Kiln 0.14.0 and older pass their own service name to builds, including this test when Kiln runs it.
-  const before = process.env.XPC_SERVICE_NAME;
+  const before = { xpc: process.env.XPC_SERVICE_NAME, kiln: process.env.KILN_SERVICE };
   delete process.env.XPC_SERVICE_NAME;
+  delete process.env.KILN_SERVICE;
   try {
     const res = await call('/api/restart', { method: 'POST', kiln: true });
     assert.equal(res.status, 400);
     assert.match(JSON.parse(res.body).error, /background/);
     assert.equal(JSON.parse((await call('/api/state')).body).restartable, false);
   } finally {
-    if (before !== undefined) process.env.XPC_SERVICE_NAME = before;
+    if (before.xpc !== undefined) process.env.XPC_SERVICE_NAME = before.xpc;
+    if (before.kiln !== undefined) process.env.KILN_SERVICE = before.kiln;
   }
 });
 

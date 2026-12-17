@@ -557,8 +557,8 @@ export class Runner extends EventEmitter {
       );
     }
     const mask = createMasker(values);
-    // launchd names the background Kiln's process; a build that inherited it would think it was that Kiln.
-    const { XPC_SERVICE_NAME: _service, ...inherited } = process.env;
+    // These mark the background Kiln; a build that inherited them would think it was that Kiln.
+    const { XPC_SERVICE_NAME: _launchd, KILN_SERVICE: _service, ...inherited } = process.env;
     const env: NodeJS.ProcessEnv = {
       ...inherited,
       ...pipeline.env,

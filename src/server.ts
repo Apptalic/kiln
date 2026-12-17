@@ -30,6 +30,7 @@ import type { UpdateChecker } from './updates.ts';
 import type { RunRecord, Store } from './store.ts';
 import type { Watcher } from './watcher.ts';
 import { storeLabel, storeView } from './stores.ts';
+import { underService } from './service.ts';
 
 export interface ServerOptions {
   store: Store;
@@ -122,10 +123,6 @@ function sameToken(a: string | undefined, b: string): boolean {
 function bearer(req: IncomingMessage): string | undefined {
   const match = /^Bearer\s+(\S+)$/.exec(req.headers.authorization ?? '');
   return match?.[1];
-}
-
-function underLaunchd(): boolean {
-  return process.platform === 'darwin' && process.env.XPC_SERVICE_NAME === 'dev.kiln-ci';
 }
 
 export function startServer(options: ServerOptions): Promise<Server> {
@@ -410,7 +407,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         }),
         activeRunId: runner.busyRunId,
         secretsKind: secrets.kind,
-        restartable: underLaunchd(),
+        restartable: underService(),
       });
     }
     if (parts[0] === 'events' && method === 'GET') return streamEvents(req, res);
@@ -429,12 +426,12 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       }
     }
     if (parts[0] === 'restart' && method === 'POST') {
-      if (!underLaunchd()) {
+      if (!underService()) {
         throw new HttpError(400, 'Kiln isn’t running in the background, so it can’t restart itself. Stop it and run kiln again.');
       }
       if (runner.activeRunId !== undefined) throw new HttpError(409, 'A build is running. Restart when it has finished.');
       send(res, 202, { restarting: true });
-      // macOS starts the background Kiln again straight away (KeepAlive).
+      // launchd (KeepAlive) and systemd (Restart=always) start it again straight away.
       setTimeout(() => process.exit(0), 300);
       return;
     }
