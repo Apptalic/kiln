@@ -490,20 +490,23 @@ test('a build doesn’t look like the background Kiln, so Kiln can test itself',
   build:
     steps:
       - name: Service name
-        run: echo "service=[\${XPC_SERVICE_NAME:-none}]"
+        run: echo "service=[\${XPC_SERVICE_NAME:-none}] background=[\${KILN_SERVICE:-none}]"
 `);
   const { store, runner } = setup();
   const project = store.addProject(repo, 'Demo');
-  const before = process.env.XPC_SERVICE_NAME;
+  const before = { xpc: process.env.XPC_SERVICE_NAME, kiln: process.env.KILN_SERVICE };
   process.env.XPC_SERVICE_NAME = 'dev.kiln-ci';
+  process.env.KILN_SERVICE = '1';
   try {
     const queued = runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' });
     const run = await finished(runner, queued.id);
     assert.equal(run.status, 'passed');
-    assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /service=\[none\]/);
+    assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /service=\[none\] background=\[none\]/);
   } finally {
-    if (before === undefined) delete process.env.XPC_SERVICE_NAME;
-    else process.env.XPC_SERVICE_NAME = before;
+    if (before.xpc === undefined) delete process.env.XPC_SERVICE_NAME;
+    else process.env.XPC_SERVICE_NAME = before.xpc;
+    if (before.kiln === undefined) delete process.env.KILN_SERVICE;
+    else process.env.KILN_SERVICE = before.kiln;
   }
 });
 
@@ -560,4 +563,24 @@ test('a lane that only prints Kiln’s success line still counts as sent', async
   const project = store.addProject(repo, 'Demo');
   const run = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'beta', trigger: 'manual' }).id);
   assert.deepEqual(run.stores.map((r) => [r.platform, r.store, r.track, r.build]), [['android', 'play', 'internal', 39]]);
+});
+
+test('off macOS, a workflow that needs Xcode stops before it starts, saying why', async () => {
+  const repo = makeRepo(`pipelines:
+  ios-beta:
+    steps:
+      - name: Get packages
+        run: echo got-packages
+      - name: Build and send to TestFlight
+        run: fastlane ios beta
+`);
+  const home = mkdtempSync(join(tmpdir(), 'kiln-home-'));
+  const store = new Store(join(home, 'kiln.db'));
+  const runner = new Runner({ store, home, secrets: { get: async () => undefined }, keepAwake: false, notify: false, platform: 'linux' });
+  const project = store.addProject(repo, 'Demo');
+  const run = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'ios-beta', trigger: 'manual' }).id);
+  assert.equal(run.status, 'failed');
+  assert.match(run.message ?? '', /needs a Mac/);
+  assert.match(run.message ?? '', /Build and send to TestFlight/);
+  assert.doesNotMatch(readFileSync(runner.logPath(run.id), 'utf8'), /got-packages/, 'no step runs');
 });

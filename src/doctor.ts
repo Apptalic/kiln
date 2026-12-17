@@ -105,7 +105,11 @@ export async function runDoctor(input: DoctorInput): Promise<Check[]> {
     title: 'Node.js',
     status: nodeOk ? 'ok' : 'fail',
     detail: nodeOk ? `${input.nodeVersion}` : `${input.nodeVersion} is too old; Kiln needs 23.6 or newer.`,
-    fix: nodeOk ? undefined : { text: 'Update Node.', command: 'brew upgrade node', link: 'https://nodejs.org' },
+    fix: nodeOk
+      ? undefined
+      : mac
+        ? { text: 'Update Node.', command: 'brew upgrade node', link: 'https://nodejs.org' }
+        : { text: 'Update Node from nodejs.org or your package manager.', link: 'https://nodejs.org/en/download' },
   });
 
   // git
@@ -193,7 +197,9 @@ export async function runDoctor(input: DoctorInput): Promise<Check[]> {
             title: 'fastlane',
             status: 'fail',
             detail: 'fastlane isn’t installed. It builds, signs and uploads the apps.',
-            fix: { text: 'Install it with Homebrew.', command: 'brew install fastlane' },
+            fix: mac
+              ? { text: 'Install it with Homebrew.', command: 'brew install fastlane' }
+              : { text: 'Install it with Ruby’s gem tool.', command: 'gem install fastlane', link: 'https://docs.fastlane.tools' },
           },
     );
   }
@@ -231,7 +237,9 @@ export async function runDoctor(input: DoctorInput): Promise<Check[]> {
             title: 'Java',
             status: 'fail',
             detail: 'Java isn’t installed. Android builds need it.',
-            fix: { text: 'Install a JDK (17 or newer).', command: 'brew install --cask temurin' },
+            fix: mac
+              ? { text: 'Install a JDK (17 or newer).', command: 'brew install --cask temurin' }
+              : { text: 'Install a JDK, 17 or newer, from your package manager. On Ubuntu: sudo apt install openjdk-17-jdk' },
           },
     );
     checks.push(
@@ -259,14 +267,16 @@ export async function runDoctor(input: DoctorInput): Promise<Check[]> {
     status: free < VERY_LOW_DISK ? 'fail' : free < LOW_DISK ? 'warn' : 'ok',
     detail: `${gb(free)} free. Kiln uses ${gb(used)} for build copies, logs and files.`,
     fix:
-      free < LOW_DISK
-        ? {
-            text:
-              'An iOS build needs several GB while it runs. Clear Kiln’s build copies below, or free space elsewhere ' +
-              '(Xcode’s DerivedData folder is often the biggest win).',
-            command: 'rm -rf ~/Library/Developer/Xcode/DerivedData',
-          }
-        : undefined,
+      free >= LOW_DISK
+        ? undefined
+        : mac
+          ? {
+              text:
+                'An iOS build needs several GB while it runs. Clear Kiln’s build copies below, or free space elsewhere ' +
+                '(Xcode’s DerivedData folder is often the biggest win).',
+              command: 'rm -rf ~/Library/Developer/Xcode/DerivedData',
+            }
+          : { text: 'An Android build needs several GB while it runs. Clear Kiln’s build copies below, or free space elsewhere (Gradle’s ~/.gradle/caches folder is often big).' },
   });
 
   // Each project's folder, then its git, fetched the way background builds fetch it
@@ -318,7 +328,7 @@ export async function runDoctor(input: DoctorInput): Promise<Check[]> {
         },
       });
     } else if (/Could not resolve host|Network is unreachable|timed out/i.test(result.stderr)) {
-      checks.push({ id, title, status: 'warn', detail: 'Couldn’t reach the server. Is this Mac online?' });
+      checks.push({ id, title, status: 'warn', detail: `Couldn’t reach the server. Is this ${mac ? 'Mac' : 'computer'} online?` });
     } else if (/No such remote|does not appear to be a git repository/i.test(result.stderr)) {
       checks.push({
         id,

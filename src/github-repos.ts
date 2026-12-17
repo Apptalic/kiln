@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { CommandResult } from './doctor.ts';
+import { checkTitle, machine } from './desktop.ts';
 
 export interface RepoLink {
   host: string;
@@ -77,13 +78,13 @@ const QUIET_GIT = {
 
 function cloneProblem(stderr: string): Error {
   if (/publickey|Authentication failed|could not read Username|Permission denied/i.test(stderr)) {
-    return new Error('This Mac’s git login can’t open that repository. Check you have access, and see Check my Mac.');
+    return new Error(`This ${machine()}’s git login can’t open that repository. Check you have access, and see ${checkTitle()}.`);
   }
   if (/not found|does not exist|Could not find|repository .* not found/i.test(stderr)) {
-    return new Error('That repository wasn’t found, or this Mac’s git login can’t see it.');
+    return new Error(`That repository wasn’t found, or this ${machine()}’s git login can’t see it.`);
   }
   if (/Could not resolve host|unable to access|timed out/i.test(stderr)) {
-    return new Error('Couldn’t reach the server. Is this Mac online?');
+    return new Error(`Couldn’t reach the server. Is this ${machine()} online?`);
   }
   return new Error('The repository couldn’t be cloned.');
 }

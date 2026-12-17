@@ -1,13 +1,13 @@
 # Kiln
 
-**Build, test and ship your apps from your own Mac, with a web UI.** A free, local alternative to hosted mobile CI.
+**Build, test and ship your apps from your own Mac or Linux computer, with a web UI.** A free, local alternative to hosted mobile CI.
 
 Kiln runs your pipelines on the computer you already have, so there are no build minutes to pay for. You get the parts of hosted CI that matter day to day:
 
 - **A Run button** for each pipeline, and **live logs** as builds go.
 - **Run history** with status, commit, timing, and the built `.ipa` or `.aab` to download.
 - **Builds when a branch moves.** Merge to `beta` and TestFlight and Google Play get a new build. Merge to `main` and Kiln prepares the App Store and Play production releases.
-- **Secrets in the macOS Keychain.** They're handed to a build only while it runs, and logs show `[THE_NAME]` instead of the value.
+- **Secrets in the macOS Keychain**, or the system keyring on Linux. They're handed to a build only while it runs, and logs show `[THE_NAME]` instead of the value.
 - **A ✓ or ✗ on your GitHub commits**, if you add a token.
 
 It pairs well with [fastlane](https://fastlane.tools), and `kiln init` sets both up for Flutter apps.
@@ -23,8 +23,8 @@ It pairs well with [fastlane](https://fastlane.tools), and `kiln init` sets both
 Kiln is new (0.1), and is being tried first on a real Flutter app's tests and beta builds.
 What to expect:
 
-- **macOS** is the main platform. **Linux** works for everything except iOS builds. **Windows** isn't supported yet.
-- **One build at a time.** Kiln is built for one person or a small team sharing a Mac, not a build farm.
+- **macOS** is the main platform. **Linux** is a preview: Android, npm and tests build there, and iOS doesn't (see [Linux](#linux)). On **Windows**, use Kiln inside WSL.
+- **One build at a time.** Kiln is built for one person or a small team sharing a computer, not a build farm.
 - The `kiln.yml` format may still change before 1.0. Changes will be listed in the [changelog](CHANGELOG.md).
 
 > iOS builds need a Mac, because Apple only allows its build tools there. On Linux, Kiln can build Android and anything else that runs in a shell.
@@ -43,7 +43,7 @@ Or with npm (Node 23.6 or newer):
 npm install -g kiln-ci
 ```
 
-Kiln also needs git, and the tools your apps build with. **Check my Mac** tells you what's missing.
+Kiln also needs git, and the tools your apps build with. **Check my Mac** (**Check this computer** on Linux) tells you what's missing.
 
 ### Updating
 
@@ -56,6 +56,18 @@ brew upgrade apptalic/tap/kiln && kiln service restart
 With npm, `npm install -g kiln-ci@latest && kiln service restart`. Leave out `kiln service restart` if Kiln doesn't run in the background. To check from Terminal, run `kiln version`.
 
 Kiln asks npm for its latest version every few hours, the same request as `npm view kiln-ci`. Nothing about you or your projects is sent. Set `KILN_NO_UPDATE_CHECK=1` to turn it off.
+
+### Linux
+
+Kiln on Linux is a preview. Install it with npm (Node 23.6 or newer) or Homebrew on Linux, as above.
+
+- **Builds:** Android, Flutter Android, npm packages, and any tests or checks. iOS and macOS builds need Xcode, which only runs on a Mac. Add project leaves iOS out, and a workflow that runs Xcode tools stops before it starts and says why.
+- **In the background:** `kiln service install` sets up a systemd user service. Kiln also asks systemd to keep it running after you log out; if that needs admin rights, it prints the command to run.
+- **Secrets:** kept in the system keyring (GNOME Keyring or KWallet, through `secret-tool`) when there is one. On a server or WSL with no keyring, they go in a file in `~/.kiln` that only your user can read. Kiln remembers which it chose, so a keyring that's still locked when the computer starts doesn't move them.
+- **Notifications** use `notify-send`, and builds keep the computer awake with `systemd-inhibit`, when those are installed.
+- **Windows:** run Kiln inside WSL, with systemd turned on (see [Microsoft's guide](https://learn.microsoft.com/windows/wsl/systemd)). Without systemd, use `kiln start` instead of the background service.
+
+Found something that doesn't work on your distribution? [Open an issue](https://github.com/Apptalic/kiln/issues).
 
 ## Quick start
 
@@ -313,17 +325,17 @@ Each event is named `kiln.run.queued`, `kiln.run.started` or `kiln.run.finished`
 | `kiln ship tag [--version 1.2.0]` | Tag this commit with its version and push the tag, if that version isn't tagged yet |
 | `kiln ship wait-npm [--timeout 20]` | Wait until npm serves this package's version |
 | `kiln status` | Each project's latest run |
-| `kiln doctor` | Check this Mac has what builds need, with fixes |
-| `kiln service install` / `uninstall` | Start Kiln at login, or stop doing so |
+| `kiln doctor` | Check this computer has what builds need, with fixes |
+| `kiln service install` / `uninstall` | Start Kiln at login (launchd on macOS, systemd on Linux), or stop doing so |
 | `kiln service restart` | Restart the background Kiln, after an update |
 | `kiln version` | Which version you have, and whether a newer one is out |
 
 ## Security
 
-- **Only your own Mac can reach it.** Kiln listens on `127.0.0.1` and answers only to `localhost`, which blocks DNS rebinding.
+- **Only your own computer can reach it.** Kiln listens on `127.0.0.1` and answers only to `localhost`, which blocks DNS rebinding.
 - **A private token** is needed to open the UI. It's stored in a cookie the page can't read, and changes need an extra header that other sites can't send.
 - **Connected apps** each get their own token, which reaches only the `/api/v1/` requests above. Kiln stores just its SHA-256, so a token can't be read back out of `~/.kiln`.
-- **Secrets** live in the macOS Keychain. Elsewhere they go in a file only your user can read. Kiln never shows a saved secret again.
+- **Secrets** live in the macOS Keychain, or the system keyring on Linux. Without a keyring they go in a file only your user can read. Kiln never shows a saved secret again.
 - **Your own commands:** pipelines run shell commands as you. Only add repositories you trust, just as you would with any CI runner.
 
 **If macOS blocks a project folder:** projects in Documents, Desktop or Downloads need your permission before the background Kiln can open them, and again after Homebrew updates node. Kiln shows a card with buttons to open Full Disk Access and to show node in Finder; drag it into the list, switch it on, then press Restart Kiln.

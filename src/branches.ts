@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { checkTitle, machine } from './desktop.ts';
 
 const exec = promisify(execFile);
 
@@ -39,13 +40,13 @@ async function git(cwd: string, args: string[], timeout = 20_000): Promise<strin
 function explain(error: unknown): string {
   const text = String((error as { stderr?: string }).stderr ?? (error as Error).message ?? '');
   if (/publickey|passphrase|Authentication failed|could not read Username/i.test(text)) {
-    return 'Kiln can’t log in to the remote without a prompt. See Check my Mac for the fix.';
+    return `Kiln can’t log in to the remote without a prompt. See ${checkTitle()} for the fix.`;
   }
   if (/Could not resolve host|unable to access|timed out|Network is unreachable/i.test(text)) {
-    return 'Couldn’t reach the remote. Is this Mac online?';
+    return `Couldn’t reach the remote. Is this ${machine()} online?`;
   }
   if (/does not appear to be a git repository|not found|Repository not found/i.test(text)) {
-    return 'The remote couldn’t be found, or this Mac’s git login can’t see it.';
+    return `The remote couldn’t be found, or this ${machine()}’s git login can’t see it.`;
   }
   return 'Couldn’t read the remote’s branches.';
 }

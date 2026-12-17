@@ -21,8 +21,7 @@ import { detectProject } from './detect.ts';
 import { describeSchedule } from './schedule.ts';
 import { appEvent, appRun, EventTracker } from './events.ts';
 import { folderBytes, liveDoctorInput, runDoctor } from './doctor.ts';
-import { describeSecret, generateSetup } from './generate.ts';
-import type { SetupChoices } from './generate.ts';
+import { choicesFrom, describeSecret, generateSetup } from './generate.ts';
 import { isDone } from './runner.ts';
 import type { LogEvent, Runner } from './runner.ts';
 import type { SecretStore } from './secrets.ts';
@@ -30,6 +29,7 @@ import type { UpdateChecker } from './updates.ts';
 import type { RunRecord, Store } from './store.ts';
 import type { Watcher } from './watcher.ts';
 import { storeLabel, storeView } from './stores.ts';
+import { underService } from './service.ts';
 
 export interface ServerOptions {
   store: Store;
@@ -40,6 +40,8 @@ export interface ServerOptions {
   port: number;
   /** The folder the folder browser and setup may use. Defaults to your home folder. */
   root?: string;
+  /** The system Kiln runs on. Defaults to this one; tests set it. */
+  platform?: NodeJS.Platform;
   /** Tells the page when a newer Kiln is out. Left out in tests. */
   updates?: UpdateChecker;
 }
@@ -124,12 +126,9 @@ function bearer(req: IncomingMessage): string | undefined {
   return match?.[1];
 }
 
-function underLaunchd(): boolean {
-  return process.platform === 'darwin' && process.env.XPC_SERVICE_NAME === 'dev.kiln-ci';
-}
-
 export function startServer(options: ServerOptions): Promise<Server> {
   const { store, runner, watcher, secrets, token, port } = options;
+  const platform = options.platform ?? process.platform;
   let allowedHosts = new Set<string>();
 
 
@@ -141,21 +140,6 @@ export function startServer(options: ServerOptions): Promise<Server> {
       throw new HttpError(400, 'Kiln only looks inside your home folder.');
     }
     return path;
-  }
-
-  function choicesFrom(raw: unknown): SetupChoices {
-    const c = (raw ?? {}) as Record<string, unknown>;
-    const branch = typeof c.watch === 'string' && /^[\w./-]+$/.test(c.watch.trim()) ? c.watch.trim() : undefined;
-    return {
-      checks: c.checks === true,
-      ios: c.ios === true,
-      android: c.android === true,
-      watch: branch,
-      flavor: typeof c.flavor === 'string' ? c.flavor : undefined,
-      release: c.release === true,
-      releaseBranch:
-        typeof c.releaseBranch === 'string' && /^[\w./-]+$/.test(c.releaseBranch.trim()) ? c.releaseBranch.trim() : undefined,
-    };
   }
 
   async function secretValues(projectId: number, names: string[]) {
@@ -410,7 +394,8 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         }),
         activeRunId: runner.busyRunId,
         secretsKind: secrets.kind,
-        restartable: underLaunchd(),
+        onMac: platform === 'darwin',
+        restartable: underService(),
       });
     }
     if (parts[0] === 'events' && method === 'GET') return streamEvents(req, res);
@@ -429,12 +414,12 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       }
     }
     if (parts[0] === 'restart' && method === 'POST') {
-      if (!underLaunchd()) {
+      if (!underService()) {
         throw new HttpError(400, 'Kiln isn’t running in the background, so it can’t restart itself. Stop it and run kiln again.');
       }
       if (runner.activeRunId !== undefined) throw new HttpError(409, 'A build is running. Restart when it has finished.');
       send(res, 202, { restarting: true });
-      // macOS starts the background Kiln again straight away (KeepAlive).
+      // launchd (KeepAlive) and systemd (Restart=always) start it again straight away.
       setTimeout(() => process.exit(0), 300);
       return;
     }
@@ -524,7 +509,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       if (!detected.supported) throw new HttpError(400, detected.notSupportedReason ?? 'This app can’t be set up yet.');
       let setup;
       try {
-        setup = generateSetup(detected, choicesFrom(body.choices));
+        setup = generateSetup(detected, choicesFrom(body.choices, platform));
       } catch (error) {
         throw new HttpError(400, (error as Error).message);
       }

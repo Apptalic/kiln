@@ -115,6 +115,21 @@ test('iOS tools are not asked for off macOS', async () => {
   assert.match(find(checks, 'xcode').detail, /Mac/);
 });
 
+test('on Linux, fixes don’t mention Homebrew or Mac folders', async () => {
+  const checks = await runDoctor(
+    input({}, { platform: 'linux', nodeVersion: 'v22.1.0', freeBytes: async () => 15 * GB, androidSdk: undefined, projects: [{ id: 1, name: 'App', path: '/code/app', kind: 'android', hasPodfile: false }] }),
+  );
+  for (const id of ['node', 'git', 'fastlane', 'java', 'android-sdk', 'disk']) {
+    const check = find(checks, id);
+    assert.notEqual(check.status, 'ok', id);
+    const fix = `${check.fix?.text ?? ''} ${check.fix?.command ?? ''}`;
+    assert.doesNotMatch(fix, /brew|Library|Xcode|Mac/, `${id}: ${fix}`);
+  }
+  assert.match(find(checks, 'java').fix?.text ?? '', /package manager/);
+  assert.match(find(checks, 'fastlane').fix?.command ?? '', /gem install fastlane/);
+  assert.equal(find(checks, 'pod').status, 'skip');
+});
+
 test('a project folder macOS blocks fails with the way to allow it', async () => {
   const checks = await runDoctor(input(healthy, { canRead: async () => 'blocked', nodePath: '/opt/homebrew/opt/node/bin/node' }));
   const check = find(checks, 'folder-access-1');

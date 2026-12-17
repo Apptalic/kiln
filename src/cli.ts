@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { CONFIG_FILE, hasConfig, loadConfig, readConfig, WORKFLOWS_DIR } from './config.ts';
@@ -18,16 +18,17 @@ import { statusWord } from './words.ts';
 import { postCommitStatus } from './github.ts';
 import { Runner, isDone } from './runner.ts';
 import { createSecretStore } from './secrets.ts';
+import { launchAgent, serviceCommands, serviceFile, serviceKind, systemdUnit } from './service.ts';
 import { startServer } from './server.ts';
 import { Store } from './store.ts';
 import type { RunRecord } from './store.ts';
 import { UpdateChecker, currentVersion, installMethod, upgradeSafePath } from './updates.ts';
 import { Watcher } from './watcher.ts';
+import { machine } from './desktop.ts';
 
 const HOME = resolve(process.env.KILN_HOME ?? join(homedir(), '.kiln'));
 const TEMPLATES = fileURLToPath(new URL('../templates/', import.meta.url));
 const DEFAULT_PORT = 4400;
-const LAUNCH_AGENT = join(homedir(), 'Library', 'LaunchAgents', 'dev.kiln-ci.plist');
 
 interface Settings {
   token: string;
@@ -55,7 +56,10 @@ function has(args: string[], name: string): boolean {
 }
 
 function serviceInstalled(): boolean {
-  return existsSync(LAUNCH_AGENT) && readFileSync(LAUNCH_AGENT, 'utf8').trim() !== '';
+  const kind = serviceKind();
+  if (!kind) return false;
+  const file = serviceFile(kind, homedir());
+  return existsSync(file) && readFileSync(file, 'utf8').trim() !== '';
 }
 
 function updateChecker() {
@@ -344,7 +348,7 @@ async function secret(args: string[]) {
 
 async function doctor() {
   const { store } = services();
-  console.log('Checking this Mac…\n');
+  console.log(`Checking this ${machine()}…\n`);
   const checks = await runDoctor(await liveDoctorInput(store, HOME));
   const mark = { ok: '✓', warn: '!', fail: '✗', skip: '–' };
   for (const check of checks) {
@@ -356,7 +360,7 @@ async function doctor() {
     }
   }
   const problems = checks.filter((c) => c.status === 'fail').length;
-  console.log(problems ? `\n${problems} to fix before builds can run.` : '\nThis Mac is ready to build.');
+  console.log(problems ? `\n${problems} to fix before builds can run.` : `\nThis ${machine()} is ready to build.`);
   process.exitCode = problems ? 1 : 0;
 }
 
@@ -368,62 +372,84 @@ function status() {
   }
 }
 
+function systemdReady(): boolean {
+  try {
+    execFileSync('systemctl', ['--user', 'show-environment'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Without lingering, systemd stops Kiln, and its build, when you log out. */
+function keepRunningAfterLogout() {
+  const user = process.env.USER ?? '';
+  try {
+    const linger = execFileSync('loginctl', ['show-user', user, '--property=Linger', '--value'], { encoding: 'utf8' }).trim();
+    if (linger === 'yes') return;
+    execFileSync('loginctl', ['enable-linger', user], { stdio: 'ignore' });
+  } catch {
+    console.log('To keep Kiln building while you’re logged out, run:');
+    console.log(`  sudo loginctl enable-linger ${user}`);
+  }
+}
+
 function service(args: string[]) {
-  if (process.platform !== 'darwin') fail('Running at login is set up for macOS only so far.');
+  const kind = serviceKind();
+  if (!kind) fail('Running in the background is set up for macOS and Linux only so far. Run: kiln start');
+  if (kind === 'systemd' && !systemdReady()) {
+    fail(
+      'This computer doesn’t run systemd for your user, so Kiln can’t start at login. Run: kiln start\n' +
+        'On Windows (WSL), turn systemd on: https://learn.microsoft.com/windows/wsl/systemd',
+    );
+  }
+  const file = serviceFile(kind, homedir());
+  const run = (commands: string[][]) => {
+    for (const [command, ...rest] of commands) execFileSync(command, rest, { stdio: 'ignore' });
+  };
   if (args[0] === 'uninstall') {
-    execFile('launchctl', ['unload', LAUNCH_AGENT], () => undefined);
-    if (existsSync(LAUNCH_AGENT)) writeFileSync(LAUNCH_AGENT, '');
+    if (serviceInstalled()) {
+      try {
+        run(serviceCommands(kind, 'uninstall', file, true));
+      } catch {
+        // Not running: nothing to stop.
+      }
+    }
+    if (existsSync(file)) {
+      if (kind === 'launchd') writeFileSync(file, '');
+      else rmSync(file);
+    }
+    if (kind === 'systemd') run([['systemctl', '--user', 'daemon-reload']]);
     console.log('Kiln will no longer start at login.');
     return;
   }
   const restart = args[0] === 'restart';
   if (restart && !serviceInstalled()) fail('Kiln is not set to run in the background. Run: kiln service install');
-  const cli = upgradeSafePath(fileURLToPath(import.meta.url), existsSync);
-  const node = upgradeSafePath(process.execPath, existsSync);
-  mkdirSync(join(homedir(), 'Library', 'LaunchAgents'), { recursive: true });
+  const paths = {
+    node: upgradeSafePath(process.execPath, existsSync),
+    cli: upgradeSafePath(fileURLToPath(import.meta.url), existsSync),
+    home: HOME,
+    path: process.env.PATH ?? '/usr/bin:/bin',
+  };
   const existed = serviceInstalled();
+  mkdirSync(dirname(file), { recursive: true });
   mkdirSync(join(HOME, 'logs'), { recursive: true });
-  writeFileSync(
-    LAUNCH_AGENT,
-    `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>dev.kiln-ci</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${node}</string>
-    <string>${cli}</string>
-    <string>start</string>
-    <string>--no-open</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key><string>${process.env.PATH}</string>
-    <key>KILN_HOME</key><string>${HOME}</string>
-    <key>LANG</key><string>en_US.UTF-8</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>${join(HOME, 'logs', 'kiln.out.log')}</string>
-  <key>StandardErrorPath</key><string>${join(HOME, 'logs', 'kiln.err.log')}</string>
-</dict>
-</plist>
-`,
-  );
-  if (restart || existed) {
+  writeFileSync(file, kind === 'launchd' ? launchAgent(paths) : systemdUnit(paths));
+  const commands = serviceCommands(kind, restart ? 'restart' : 'install', file, existed);
+  if (kind === 'launchd' && commands[0][1] === 'unload') {
     try {
-      execFileSync('launchctl', ['unload', LAUNCH_AGENT], { stdio: 'ignore' });
+      run([commands.shift()!]);
     } catch {
       // Not loaded yet: nothing to stop.
     }
   }
-  execFileSync('launchctl', ['load', '-w', LAUNCH_AGENT], { stdio: 'ignore' });
+  run(commands);
   const { token, port } = settings();
   if (restart) {
     console.log(`Kiln ${currentVersion()} is running in the background again.`);
     return;
   }
+  if (kind === 'systemd') keepRunningAfterLogout();
   console.log('Kiln now starts when you log in and keeps running in the background.');
   console.log(`Open it at http://127.0.0.1:${port}/?token=${token}`);
 }
@@ -472,7 +498,7 @@ const HELP = `Kiln: build, test and ship apps from your own Mac.
   kiln ship wait-npm           Wait until npm serves this package's version
         [--timeout 20]           minutes to wait
   kiln status                  Each project's latest run
-  kiln doctor                  Check this Mac has what builds need
+  kiln doctor                  Check this computer has what builds need
   kiln service install         Start Kiln at login, in the background
   kiln service restart         Restart the background Kiln, after an update
   kiln service uninstall       Stop starting it at login

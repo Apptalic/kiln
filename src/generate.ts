@@ -108,6 +108,22 @@ const ANDROID_SECRETS = [
 ];
 const UTF8 = { LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' };
 
+export function choicesFrom(raw: unknown, platform: NodeJS.Platform = process.platform): SetupChoices {
+  const c = (raw ?? {}) as Record<string, unknown>;
+  const branch = typeof c.watch === 'string' && /^[\w./-]+$/.test(c.watch.trim()) ? c.watch.trim() : undefined;
+  return {
+    checks: c.checks === true,
+    // iOS builds need Xcode, so only a Mac sets them up.
+    ios: c.ios === true && platform === 'darwin',
+    android: c.android === true,
+    watch: branch,
+    flavor: typeof c.flavor === 'string' ? c.flavor : undefined,
+    release: c.release === true,
+    releaseBranch:
+      typeof c.releaseBranch === 'string' && /^[\w./-]+$/.test(c.releaseBranch.trim()) ? c.releaseBranch.trim() : undefined,
+  };
+}
+
 export function describeSecret(name: string): SecretNeed {
   return { name, ...(CATALOGUE[name] ?? { label: name, help: 'A secret this project’s kiln.yml asks for.' }) };
 }
