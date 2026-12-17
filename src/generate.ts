@@ -282,7 +282,7 @@ export function generateSetup(project: DetectedProject, choices: SetupChoices): 
 
   const header =
     `# Kiln pipelines for ${project.name}, written by Kiln. Edit freely.\n` +
-    '# Secrets live in your Keychain; add them under Secrets in Kiln.\n' +
+    '# Secrets are kept by Kiln, never in this file; add them under Secrets in Kiln.\n' +
     '# Docs: https://github.com/Apptalic/kiln\n';
   const kilnYml = `${header}${stringify({ name: project.name, pipelines }, { lineWidth: 0, aliasDuplicateObjects: false })}`;
   const workflows = { ...releaseWorkflows(pipelines, choices, ios, android), ...nodeWorkflows };

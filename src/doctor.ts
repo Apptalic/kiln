@@ -365,14 +365,18 @@ function runCommand(
   });
 }
 
+/** The Android SDK: from the environment, or where Android Studio installs it on macOS and Linux. */
+export function findAndroidSdk(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  const candidates = [env.ANDROID_HOME, env.ANDROID_SDK_ROOT, join(home, 'Library', 'Android', 'sdk'), join(home, 'Android', 'Sdk')];
+  return candidates.find((path): path is string => Boolean(path) && exists(path as string));
+}
+
 function androidSdk(): string | undefined {
-  const candidates = [
-    process.env.ANDROID_HOME,
-    process.env.ANDROID_SDK_ROOT,
-    join(homedir(), 'Library', 'Android', 'sdk'),
-    join(homedir(), 'Android', 'Sdk'),
-  ];
-  return candidates.find((path): path is string => Boolean(path) && existsSync(path as string));
+  return findAndroidSdk();
 }
 
 async function folderBytes(path: string): Promise<number> {

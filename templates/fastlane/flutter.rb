@@ -6,7 +6,7 @@
 # Options: ios release submit:true phased:true
 #          android release rollout:0.1   (0.1 is 10%; 1 rolls out to everyone)
 # Release notes come from release-notes.txt at the top of the repo, if there.
-# Secrets arrive as environment variables from Kiln (your Keychain):
+# Secrets arrive as environment variables from Kiln:
 #   iOS:     ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (the .p8 file's contents)
 #   Android: PLAY_JSON_KEY (the service account JSON), ANDROID_KEYSTORE_B64
 #            (base64 of the upload .jks), ANDROID_KEYSTORE_PASSWORD,

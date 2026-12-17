@@ -5,7 +5,7 @@
 #                          submit:true sends it for review, phased:true
 #                          releases it over 7 days once approved.
 # Release notes come from release-notes.txt at the top of the repo, if there.
-# Secrets arrive as environment variables from Kiln (your Keychain):
+# Secrets arrive as environment variables from Kiln:
 #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (the .p8 file's contents)
 
 require 'json'

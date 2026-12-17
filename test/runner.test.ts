@@ -584,3 +584,42 @@ test('off macOS, a workflow that needs Xcode stops before it starts, saying why'
   assert.match(run.message ?? '', /Build and send to TestFlight/);
   assert.doesNotMatch(readFileSync(runner.logPath(run.id), 'utf8'), /got-packages/, 'no step runs');
 });
+
+test('builds get the Android SDK Kiln found, since the background service only passes PATH', async () => {
+  const repo = makeRepo(`pipelines:
+  build:
+    steps:
+      - name: SDK
+        run: echo "home=[\${ANDROID_HOME:-none}] root=[\${ANDROID_SDK_ROOT:-none}]"
+  legacy:
+    steps:
+      - name: SDK
+        run: echo "legacy home=[\${ANDROID_HOME:-none}]"
+  own:
+    env:
+      ANDROID_HOME: /mine
+    steps:
+      - name: SDK
+        run: echo "home=[\${ANDROID_HOME:-none}]"
+`);
+  const home = mkdtempSync(join(tmpdir(), 'kiln-home-'));
+  const store = new Store(join(home, 'kiln.db'));
+  const runner = new Runner({ store, home, secrets: { get: async () => undefined }, keepAwake: false, notify: false, androidSdk: '/found/sdk' });
+  const project = store.addProject(repo, 'Demo');
+  const before = { home: process.env.ANDROID_HOME, root: process.env.ANDROID_SDK_ROOT };
+  delete process.env.ANDROID_HOME;
+  delete process.env.ANDROID_SDK_ROOT;
+  try {
+    const run = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'build', trigger: 'manual' }).id);
+    assert.match(readFileSync(runner.logPath(run.id), 'utf8'), /home=\[\/found\/sdk\] root=\[none\]/);
+    process.env.ANDROID_SDK_ROOT = '/set/by/you';
+    const legacy = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'legacy', trigger: 'manual' }).id);
+    assert.match(readFileSync(runner.logPath(legacy.id), 'utf8'), /legacy home=\[none\]/, 'an SDK you set is left alone');
+    delete process.env.ANDROID_SDK_ROOT;
+    const own = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'own', trigger: 'manual' }).id);
+    assert.match(readFileSync(runner.logPath(own.id), 'utf8'), /home=\[\/mine\]/, 'a workflow’s own setting wins');
+  } finally {
+    if (before.home !== undefined) process.env.ANDROID_HOME = before.home;
+    if (before.root !== undefined) process.env.ANDROID_SDK_ROOT = before.root;
+  }
+});
