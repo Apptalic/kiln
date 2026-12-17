@@ -21,8 +21,7 @@ import { detectProject } from './detect.ts';
 import { describeSchedule } from './schedule.ts';
 import { appEvent, appRun, EventTracker } from './events.ts';
 import { folderBytes, liveDoctorInput, runDoctor } from './doctor.ts';
-import { describeSecret, generateSetup } from './generate.ts';
-import type { SetupChoices } from './generate.ts';
+import { choicesFrom, describeSecret, generateSetup } from './generate.ts';
 import { isDone } from './runner.ts';
 import type { LogEvent, Runner } from './runner.ts';
 import type { SecretStore } from './secrets.ts';
@@ -138,21 +137,6 @@ export function startServer(options: ServerOptions): Promise<Server> {
       throw new HttpError(400, 'Kiln only looks inside your home folder.');
     }
     return path;
-  }
-
-  function choicesFrom(raw: unknown): SetupChoices {
-    const c = (raw ?? {}) as Record<string, unknown>;
-    const branch = typeof c.watch === 'string' && /^[\w./-]+$/.test(c.watch.trim()) ? c.watch.trim() : undefined;
-    return {
-      checks: c.checks === true,
-      ios: c.ios === true,
-      android: c.android === true,
-      watch: branch,
-      flavor: typeof c.flavor === 'string' ? c.flavor : undefined,
-      release: c.release === true,
-      releaseBranch:
-        typeof c.releaseBranch === 'string' && /^[\w./-]+$/.test(c.releaseBranch.trim()) ? c.releaseBranch.trim() : undefined,
-    };
   }
 
   async function secretValues(projectId: number, names: string[]) {
@@ -407,6 +391,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         }),
         activeRunId: runner.busyRunId,
         secretsKind: secrets.kind,
+        onMac: process.platform === 'darwin',
         restartable: underService(),
       });
     }

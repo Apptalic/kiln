@@ -337,7 +337,7 @@ function renderNav() {
       { class: 'nav-group' },
       h('p', { class: 'nav-heading' }, 'Kiln'),
       link('#/add', 'plus', 'Add project', section === 'add'),
-      link('#/doctor', 'mac', 'Check my Mac', section === 'doctor'),
+      link('#/doctor', 'mac', checkTitle(), section === 'doctor'),
       link('#/apps', 'link', 'Connected apps', section === 'apps'),
     ),
   );
@@ -504,7 +504,7 @@ function welcome() {
   return h(
     'section',
     { class: 'welcome' },
-    h('h1', {}, 'Build on your own Mac'),
+    h('h1', {}, `Build on your own ${machine()}`),
     h(
       'p',
       {},
@@ -541,7 +541,7 @@ function branchSelect(list, { preferred, label, allowUnpushed = false } = {}) {
         : b.remote && !b.local
           ? ` · only on ${list.remoteName}`
           : !b.remote
-            ? ' · only on this Mac, push it first'
+            ? ` · only on this ${machine()}, push it first`
             : '';
       return h('option', { value: b.name, selected: b === pick, disabled: !usable(b) }, `${b.name}${where}`);
     }),
@@ -678,7 +678,7 @@ function branchSource(project, branches, loadingBranches) {
   return h(
     'div',
     { class: 'branch-source' },
-    branches.hasRemote ? `Branches from ${branches.remoteName} and this Mac · checked ${ago(branches.checkedAt)}` : 'Branches on this Mac',
+    branches.hasRemote ? `Branches from ${branches.remoteName} and this ${machine()} · checked ${ago(branches.checkedAt)}` : `Branches on this ${machine()}`,
     h(
       'button',
       {
@@ -912,7 +912,7 @@ function workflowForm(project, { pipeline, from }) {
       field('Name', title),
       editing ? null : field('ID', id, 'Letters, numbers, - and _. It names the file.'),
       field('Starts when these branches move', branchesInput, 'Separate with commas. release/* matches any branch under release/. Leave empty to run it only by hand.'),
-      field('Schedule', schedule, 'Optional. Like 02:00, weekdays 02:00 or mon,thu 18:30, on this Mac’s clock.'),
+      field('Schedule', schedule, `Optional. Like 02:00, weekdays 02:00 or mon,thu 18:30, on this ${machine()}’s clock.`),
       field('Time limit, in minutes', timeout),
     ),
     h('h3', {}, 'Steps'),
@@ -998,7 +998,7 @@ function addProjectView() {
     h(
       'nav',
       { class: 'tabs source-tabs', 'aria-label': 'Where the project is' },
-      h('a', { href: '#/add', 'aria-current': active === 'mac' ? 'page' : false, onclick: (e) => (e.preventDefault(), browse()) }, 'On this Mac'),
+      h('a', { href: '#/add', 'aria-current': active === 'mac' ? 'page' : false, onclick: (e) => (e.preventDefault(), browse()) }, `On this ${machine()}`),
       h('a', { href: '#/add', 'aria-current': active === 'github' ? 'page' : false, onclick: (e) => (e.preventDefault(), fromGithub()) }, 'From GitHub'),
     );
 
@@ -1026,7 +1026,7 @@ function addProjectView() {
     fill(
       body,
       sourceTabs('github'),
-      h('p', { class: 'lede' }, 'Kiln clones the repository into its own folder, then sets it up. It uses the git access this Mac already has, so private repositories work if your login can see them.'),
+      h('p', { class: 'lede' }, `Kiln clones the repository into its own folder, then sets it up. It uses the git access this ${machine()} already has, so private repositories work if your login can see them.`),
       problem ? h('div', { class: 'note bad', role: 'alert' }, problem) : null,
       h(
         'form',
@@ -1241,8 +1241,12 @@ function addProjectView() {
     const ios = box(
       'ios',
       'iOS → TestFlight',
-      found.ios ? `Builds ${found.ios.bundleId ?? 'the app'} and sends it to TestFlight.` : 'No iOS app found in this project.',
-      Boolean(found.ios),
+      !found.ios
+        ? 'No iOS app found in this project.'
+        : state.onMac === false
+          ? 'iOS builds need a Mac. Kiln on this computer builds Android.'
+          : `Builds ${found.ios.bundleId ?? 'the app'} and sends it to TestFlight.`,
+      Boolean(found.ios) && state.onMac !== false,
     );
     const android = box(
       'android',
@@ -1256,7 +1260,7 @@ function addProjectView() {
           'Release to npm',
           found.node.publishesOnTag
             ? 'When the release branch has a new version, Kiln tags it, GitHub Actions publishes it, and Kiln waits until npm has it.'
-            : 'Needs a GitHub Actions workflow that publishes to npm when a version tag is pushed. Publishing from this Mac is coming.',
+            : 'Needs a GitHub Actions workflow that publishes to npm when a version tag is pushed. Publishing from Kiln itself is coming.',
           found.node.publishesOnTag,
         )
       : box(
@@ -2223,6 +2227,15 @@ async function runView(id) {
   return view;
 }
 
+/** "Mac" on a Mac, "computer" elsewhere. */
+function machine() {
+  return state.onMac === false ? 'computer' : 'Mac';
+}
+
+function checkTitle() {
+  return state.onMac === false ? 'Check this computer' : 'Check my Mac';
+}
+
 /** Where this computer keeps secrets, as a phrase: "your macOS Keychain". */
 function secretsPlace() {
   const kind = state.secretsKind ?? 'macOS Keychain';
@@ -2235,7 +2248,7 @@ const CHECK_MARK = { ok: '✓', warn: '!', fail: '✗', skip: '–' };
 
 function doctorView() {
   const view = h('section', { class: 'doctor' });
-  const summary = h('div', { class: 'note', role: 'status' }, 'Checking this Mac… This takes a few seconds.');
+  const summary = h('div', { class: 'note', role: 'status' }, `Checking this ${machine()}… This takes a few seconds.`);
   const list = h('div', { class: 'panel checks' });
   const again = h('button', { onclick: () => load() }, icon('restart', 16), 'Check again');
 
@@ -2286,7 +2299,7 @@ function doctorView() {
 
   async function load() {
     again.disabled = true;
-    fill(summary, 'Checking this Mac… This takes a few seconds.');
+    fill(summary, `Checking this ${machine()}… This takes a few seconds.`);
     summary.className = 'note';
     try {
       const { checks } = await api('/doctor');
@@ -2299,7 +2312,7 @@ function doctorView() {
           ? `${failing} ${failing === 1 ? 'thing needs' : 'things need'} fixing before every build can run.`
           : warning
             ? 'Ready to build, with something worth a look.'
-            : 'This Mac is ready to build.',
+            : `This ${machine()} is ready to build.`,
       );
       fill(list, checks.map(row));
     } catch (e) {
@@ -2312,7 +2325,7 @@ function doctorView() {
 
   fill(
     view,
-    h('div', { class: 'header' }, h('div', {}, h('h1', {}, 'Check my Mac'), h('p', { class: 'lede' }, 'What builds on this Mac need, and how to fix anything missing.')), again),
+    h('div', { class: 'header' }, h('div', {}, h('h1', {}, checkTitle()), h('p', { class: 'lede' }, `What builds on this ${machine()} need, and how to fix anything missing.`)), again),
     summary,
     list,
   );
@@ -2404,7 +2417,7 @@ function appsView() {
 
   fill(
     view,
-    h('div', { class: 'header' }, h('div', {}, h('h1', {}, 'Connected apps'), h('p', { class: 'lede' }, 'Apps on this Mac, such as Vox, can follow your builds, start a workflow and cancel a run. They never see logs, files, secrets or your project folders.'))),
+    h('div', { class: 'header' }, h('div', {}, h('h1', {}, 'Connected apps'), h('p', { class: 'lede' }, `Apps on this ${machine()}, such as Vox, can follow your builds, start a workflow and cancel a run. They never see logs, files, secrets or your project folders.`))),
     h(
       'form',
       {

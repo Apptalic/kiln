@@ -98,6 +98,15 @@ function branchList(value: unknown, where: string): string[] {
   return branches;
 }
 
+/** Commands that only work on macOS, because they need Xcode. */
+const APPLE_ONLY =
+  /\b(fastlane\s+(ios|mac)\b|xcodebuild|xcrun|pod\s+install|flutter\s+build\s+(ipa|ios|macos)\b)|(^|[;&|]\s*)cd\s+(ios|macos)\b/m;
+
+/** The first step that needs a Mac, so Kiln on Linux can say so before starting. */
+export function appleStep(pipeline: Pipeline): Step | undefined {
+  return pipeline.steps.find((step) => APPLE_ONLY.test(step.run));
+}
+
 export function isPattern(branch: string): boolean {
   return branch.includes('*');
 }

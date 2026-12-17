@@ -24,6 +24,7 @@ import { Store } from './store.ts';
 import type { RunRecord } from './store.ts';
 import { UpdateChecker, currentVersion, installMethod, upgradeSafePath } from './updates.ts';
 import { Watcher } from './watcher.ts';
+import { machine } from './desktop.ts';
 
 const HOME = resolve(process.env.KILN_HOME ?? join(homedir(), '.kiln'));
 const TEMPLATES = fileURLToPath(new URL('../templates/', import.meta.url));
@@ -347,7 +348,7 @@ async function secret(args: string[]) {
 
 async function doctor() {
   const { store } = services();
-  console.log('Checking this Mac…\n');
+  console.log(`Checking this ${machine()}…\n`);
   const checks = await runDoctor(await liveDoctorInput(store, HOME));
   const mark = { ok: '✓', warn: '!', fail: '✗', skip: '–' };
   for (const check of checks) {
@@ -359,7 +360,7 @@ async function doctor() {
     }
   }
   const problems = checks.filter((c) => c.status === 'fail').length;
-  console.log(problems ? `\n${problems} to fix before builds can run.` : '\nThis Mac is ready to build.');
+  console.log(problems ? `\n${problems} to fix before builds can run.` : `\nThis ${machine()} is ready to build.`);
   process.exitCode = problems ? 1 : 0;
 }
 
@@ -497,7 +498,7 @@ const HELP = `Kiln: build, test and ship apps from your own Mac.
   kiln ship wait-npm           Wait until npm serves this package's version
         [--timeout 20]           minutes to wait
   kiln status                  Each project's latest run
-  kiln doctor                  Check this Mac has what builds need
+  kiln doctor                  Check this computer has what builds need
   kiln service install         Start Kiln at login, in the background
   kiln service restart         Restart the background Kiln, after an update
   kiln service uninstall       Stop starting it at login

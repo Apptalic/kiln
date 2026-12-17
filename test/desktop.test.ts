@@ -31,3 +31,10 @@ test('the computer stays awake while a build runs', () => {
   ]);
   assert.equal(keepAwakeCommand('win32', 42), undefined);
 });
+
+test('messages say Mac on a Mac and computer elsewhere', async () => {
+  const { machine, checkTitle } = await import('../src/desktop.ts');
+  assert.equal(machine('darwin'), 'Mac');
+  assert.equal(machine('linux'), 'computer');
+  assert.equal(checkTitle('linux'), 'Check this computer');
+});

@@ -564,3 +564,23 @@ test('a lane that only prints Kiln’s success line still counts as sent', async
   const run = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'beta', trigger: 'manual' }).id);
   assert.deepEqual(run.stores.map((r) => [r.platform, r.store, r.track, r.build]), [['android', 'play', 'internal', 39]]);
 });
+
+test('off macOS, a workflow that needs Xcode stops before it starts, saying why', async () => {
+  const repo = makeRepo(`pipelines:
+  ios-beta:
+    steps:
+      - name: Get packages
+        run: echo got-packages
+      - name: Build and send to TestFlight
+        run: fastlane ios beta
+`);
+  const home = mkdtempSync(join(tmpdir(), 'kiln-home-'));
+  const store = new Store(join(home, 'kiln.db'));
+  const runner = new Runner({ store, home, secrets: { get: async () => undefined }, keepAwake: false, notify: false, platform: 'linux' });
+  const project = store.addProject(repo, 'Demo');
+  const run = await finished(runner, runner.enqueue({ projectId: project.id, pipeline: 'ios-beta', trigger: 'manual' }).id);
+  assert.equal(run.status, 'failed');
+  assert.match(run.message ?? '', /needs a Mac/);
+  assert.match(run.message ?? '', /Build and send to TestFlight/);
+  assert.doesNotMatch(readFileSync(runner.logPath(run.id), 'utf8'), /got-packages/, 'no step runs');
+});

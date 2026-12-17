@@ -8,7 +8,7 @@ import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { CONFIG_FILE, loadConfig, readConfig, WORKFLOWS_DIR } from './config.ts';
+import { appleStep, CONFIG_FILE, loadConfig, readConfig, WORKFLOWS_DIR } from './config.ts';
 import type { Pipeline } from './config.ts';
 import { createMasker, stripColours } from './mask.ts';
 import type { Project, RunRecord, RunStatus, RunTrigger, Store } from './store.ts';
@@ -28,6 +28,8 @@ export interface RunnerOptions {
   /** Kiln's own folder: logs, artifacts and build checkouts. */
   home: string;
   secrets: SecretSource;
+  /** The system builds run on. Defaults to this one; tests set it. */
+  platform?: NodeJS.Platform;
   /** Keep the computer awake while a build runs. */
   keepAwake?: boolean;
   /** Show a system notification when a build ends. */
@@ -539,6 +541,16 @@ export class Runner extends EventEmitter {
         runId,
         write,
         `${branch} has no pipeline "${queued.pipeline}" in its ${CONFIG_FILE} or ${WORKFLOWS_DIR}.`,
+      );
+    }
+
+    const apple = appleStep(pipeline);
+    if (apple && (this.options.platform ?? process.platform) !== 'darwin') {
+      return this.failWith(
+        runId,
+        write,
+        `${pipeline.title} needs a Mac: "${apple.name}" runs Xcode tools, which only work on macOS. ` +
+          'Kiln on this computer can build Android, npm packages and tests.',
       );
     }
 

@@ -15,3 +15,12 @@ export function keepAwakeCommand(platform: NodeJS.Platform, pid: number): string
   }
   return undefined;
 }
+
+/** "Mac" on a Mac, "computer" elsewhere, for messages like "Is this Mac online?". */
+export function machine(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'darwin' ? 'Mac' : 'computer';
+}
+
+export function checkTitle(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'darwin' ? 'Check my Mac' : 'Check this computer';
+}
