@@ -13,6 +13,7 @@ import type { Pipeline } from './config.ts';
 import { createMasker, stripColours } from './mask.ts';
 import type { Project, RunRecord, RunStatus, RunTrigger, Store } from './store.ts';
 import { statusWord } from './words.ts';
+import { keepAwakeCommand, notifyCommand } from './desktop.ts';
 import { logReports, parseReports, pubspecVersion, storeLabel, storeLine, storeWarnings, summarise } from './stores.ts';
 import type { StoreResult } from './stores.ts';
 
@@ -27,7 +28,7 @@ export interface RunnerOptions {
   /** Kiln's own folder: logs, artifacts and build checkouts. */
   home: string;
   secrets: SecretSource;
-  /** Keep the Mac awake while a build runs. */
+  /** Keep the computer awake while a build runs. */
   keepAwake?: boolean;
   /** Show a system notification when a build ends. */
   notify?: boolean;
@@ -678,8 +679,9 @@ export class Runner extends EventEmitter {
         createInterface({ input: stream }).on('line', (line) => write(`${mask(stripColours(line))}\n`));
       }
       let awake: ChildProcess | undefined;
-      if (this.options.keepAwake !== false && process.platform === 'darwin' && child.pid) {
-        awake = spawn('caffeinate', ['-i', '-w', String(child.pid)], { stdio: 'ignore' });
+      const awakeCommand = child.pid ? keepAwakeCommand(process.platform, child.pid) : undefined;
+      if (this.options.keepAwake !== false && awakeCommand) {
+        awake = spawn(awakeCommand[0], awakeCommand.slice(1), { stdio: 'ignore' });
         awake.on('error', () => undefined);
       }
       const timer = setTimeout(() => {
@@ -715,10 +717,10 @@ export class Runner extends EventEmitter {
   }
 
   private notify(record: RunRecord, project: Project) {
-    if (this.options.notify === false || process.platform !== 'darwin') return;
+    if (this.options.notify === false) return;
     const outcome = record.status === 'cancelled' ? 'was cancelled' : statusWord(record.status, record.pipeline).toLowerCase();
-    const text = `${record.pipeline} ${outcome}`.replace(/"/g, "'");
-    const title = `Kiln · ${project.name}`.replace(/"/g, "'");
-    execFile('osascript', ['-e', `display notification "${text}" with title "${title}"`], () => undefined);
+    const command = notifyCommand(process.platform, `Kiln · ${project.name}`, `${record.pipeline} ${outcome}`);
+    // Without a notification tool (a server, WSL) there's simply no notification.
+    if (command) execFile(command[0], command.slice(1), () => undefined);
   }
 }
