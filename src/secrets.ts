@@ -15,6 +15,9 @@ export interface SecretStore extends SecretSource {
 
 const SERVICE = 'kiln-ci';
 
+/** Longest piece stored in one keyring item; secret-tool reads 8192 bytes at most. */
+const KEYRING_PIECE = 4096;
+
 /** Longest piece written in one Keychain command; its interactive mode limits line length. */
 const PIECE = 1500;
 
@@ -166,36 +169,72 @@ export class KeyringSecrets implements SecretStore {
     this.tool = tool;
   }
 
-  private attributes(projectId: number, name: string): string[] {
-    const acct = this.namespace ? `${this.namespace}:${projectId}/${name}` : `${projectId}/${name}`;
-    return ['service', SERVICE, 'account', acct];
+  private attributes(item: string): string[] {
+    return ['service', SERVICE, 'account', item];
   }
 
-  async get(projectId: number, name: string): Promise<string | undefined> {
+  private item(projectId: number, name: string): string {
+    return this.namespace ? `${this.namespace}:${projectId}/${name}` : `${projectId}/${name}`;
+  }
+
+  private async read(item: string): Promise<string | undefined> {
     try {
-      const { stdout } = await exec(this.tool, ['lookup', ...this.attributes(projectId, name)]);
-      const encoded = stdout.trim();
-      return encoded ? Buffer.from(encoded, 'base64').toString('utf8') : undefined;
+      const { stdout } = await exec(this.tool, ['lookup', ...this.attributes(item)]);
+      return stdout.trim() || undefined;
     } catch {
       return undefined;
     }
   }
 
-  async set(projectId: number, name: string, value: string): Promise<void> {
-    // Some keyrings add a second item rather than replacing the first.
-    await this.remove(projectId, name);
+  private store(item: string, label: string, data: string): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const args = ['store', `--label=Kiln: ${name}`, ...this.attributes(projectId, name)];
-      const child = spawn(this.tool, args, { stdio: ['pipe', 'ignore', 'ignore'] });
+      const child = spawn(this.tool, ['store', `--label=${label}`, ...this.attributes(item)], { stdio: ['pipe', 'ignore', 'ignore'] });
       const refused = () => reject(new Error('The system keyring refused to save this secret. Check that it’s unlocked.'));
       child.on('error', refused);
       child.on('close', (code) => (code === 0 ? resolve() : refused()));
-      child.stdin.end(Buffer.from(value, 'utf8').toString('base64'));
+      child.stdin.end(data);
     });
   }
 
+  async get(projectId: number, name: string): Promise<string | undefined> {
+    const item = this.item(projectId, name);
+    const stored = await this.read(item);
+    if (stored === undefined) return undefined;
+    let encoded = stored;
+    const pieces = stored.match(/^pieces:(\d+)$/);
+    if (pieces) {
+      encoded = '';
+      for (let i = 1; i <= Number(pieces[1]); i++) {
+        const piece = await this.read(`${item}#${i}`);
+        if (piece === undefined) return undefined;
+        encoded += piece;
+      }
+    }
+    return Buffer.from(encoded, 'base64').toString('utf8');
+  }
+
+  async set(projectId: number, name: string, value: string): Promise<void> {
+    // Some keyrings add a second item rather than replacing the first.
+    await this.remove(projectId, name);
+    const item = this.item(projectId, name);
+    const label = `Kiln: ${name}`;
+    const encoded = Buffer.from(value, 'utf8').toString('base64');
+    if (encoded.length <= KEYRING_PIECE) return this.store(item, label, encoded);
+    // secret-tool reads at most 8192 bytes, so long values go in pieces, named by the first item.
+    let count = 0;
+    for (let i = 0; i < encoded.length; i += KEYRING_PIECE) {
+      count++;
+      await this.store(`${item}#${count}`, label, encoded.slice(i, i + KEYRING_PIECE));
+    }
+    await this.store(item, label, `pieces:${count}`);
+  }
+
   async remove(projectId: number, name: string): Promise<void> {
-    await exec(this.tool, ['clear', ...this.attributes(projectId, name)]).catch(() => undefined);
+    const item = this.item(projectId, name);
+    const count = Number((await this.read(item))?.match(/^pieces:(\d+)$/)?.[1] ?? 0);
+    const clear = (acct: string) => exec(this.tool, ['clear', ...this.attributes(acct)]).catch(() => undefined);
+    for (let i = 1; i <= count; i++) await clear(`${item}#${i}`);
+    await clear(item);
   }
 }
 

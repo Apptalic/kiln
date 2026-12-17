@@ -19,7 +19,8 @@ key=$(printf '%s_' "$@" | tr -c 'A-Za-z0-9_' '_')
 file="${dir}/item-$key"
 case "$cmd" in
   # Like GNOME Keyring, storing again adds a second item, and lookup finds the first.
-  store) if [ -f "$file" ]; then cat > "$file.second"; else cat > "$file"; fi ;;
+  # secret-tool reads at most 8192 bytes from stdin.
+  store) if [ -f "$file" ]; then head -c 8192 > "$file.second"; else head -c 8192 > "$file"; fi ;;
   lookup) [ -f "$file" ] || exit 1; cat "$file" ;;
   clear) rm -f "$file" "$file.second" ;;
 esac
@@ -64,6 +65,18 @@ test('the keyring stores multi-line secrets exactly, and removes them', async ()
   assert.equal(await keyring.get(7, 'KEY'), undefined);
 });
 
+test('a secret longer than secret-tool reads at once, like an Android key store, comes back whole', async () => {
+  const { tool } = fakeSecretTool();
+  const keyring = new KeyringSecrets('', tool);
+  const long = 'k'.repeat(30000);
+  await keyring.set(7, 'JKS', long);
+  assert.equal(await keyring.get(7, 'JKS'), long);
+  await keyring.set(7, 'JKS', 'short now');
+  assert.equal(await keyring.get(7, 'JKS'), 'short now');
+  await keyring.remove(7, 'JKS');
+  assert.equal(await keyring.get(7, 'JKS'), undefined);
+});
+
 test('two Kiln data folders never see each other’s keyring items', async () => {
   const { tool } = fakeSecretTool();
   await new KeyringSecrets('other', tool).set(7, 'KEY', 'from the other folder');
@@ -98,7 +111,7 @@ const realKeyring = process.platform === 'linux' && process.env.KILN_TEST_KEYRIN
 test('the real system keyring stores, replaces and removes a secret', { skip: !realKeyring }, async () => {
   assert.equal(keyringWorks(), true);
   const keyring = new KeyringSecrets('kiln-test');
-  const value = `line one\nline "two"\n${'x'.repeat(8000)}`;
+  const value = `line one\nline "two"\n${'x'.repeat(30000)}`;
   try {
     await keyring.set(1, 'KEY', value);
     assert.equal(await keyring.get(1, 'KEY'), value);
