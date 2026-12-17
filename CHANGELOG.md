@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Linux preview.** Kiln runs on Linux, and on Windows inside WSL, for Android, npm packages and tests.
+  - `kiln service install` sets up a systemd user service, and `kiln service restart` and the Restart button work with it.
+  - Secrets go in the system keyring when there is one, and otherwise in a private file in `~/.kiln`.
+  - Notifications use `notify-send`, and builds keep the computer awake with `systemd-inhibit`.
+  - **Check this computer** gives Linux fixes, not Homebrew ones.
+  - iOS needs a Mac: Add project leaves it out, and a workflow that runs Xcode tools stops before it starts and says why.
 - Releasing: the Homebrew step waits for npm to serve a new version's download, trying again every 10 seconds for up to 10 minutes. It failed on 0.15.0 because npm listed the version a few minutes before serving the file.
 
 ## 0.15.0

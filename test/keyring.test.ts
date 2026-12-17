@@ -89,3 +89,22 @@ test('saving fails with a plain message when the keyring refuses', async () => {
     return true;
   });
 });
+
+// Touches a real keyring, so it runs only when asked (the Linux job on GitHub does):
+//   KILN_TEST_KEYRING=1 npm test
+const realKeyring = process.platform === 'linux' && process.env.KILN_TEST_KEYRING === '1';
+
+test('the real system keyring stores, replaces and removes a secret', { skip: !realKeyring }, async () => {
+  assert.equal(keyringWorks(), true);
+  const keyring = new KeyringSecrets('kiln-test');
+  const value = `line one\nline "two"\n${'x'.repeat(8000)}`;
+  try {
+    await keyring.set(1, 'KEY', value);
+    assert.equal(await keyring.get(1, 'KEY'), value);
+    await keyring.set(1, 'KEY', 'short');
+    assert.equal(await keyring.get(1, 'KEY'), 'short');
+  } finally {
+    await keyring.remove(1, 'KEY');
+  }
+  assert.equal(await keyring.get(1, 'KEY'), undefined);
+});

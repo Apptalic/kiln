@@ -28,3 +28,44 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # Installs Kiln the way a Linux user would, and runs it as a systemd
+  # service with a real keyring.
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Keyring
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gnome-keyring libsecret-tools dbus-x11
+          dbus-run-session -- bash -c '
+            echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            KILN_TEST_KEYRING=1 node --test test/keyring.test.ts'
+      - name: Install from the package
+        run: |
+          npm run build
+          npm pack
+          npm install -g ./kiln-ci-*.tgz
+          kiln version
+          kiln doctor
+      - name: Background service
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for i in $(seq 30); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+          kiln service install
+          port=$(node -p "require(process.env.HOME + '/.kiln/settings.json').port")
+          up() { for i in $(seq 30); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/")" != 000 ] && return 0; sleep 1; done; return 1; }
+          up
+          kiln service restart
+          sleep 3
+          up
+          systemctl --user is-active kiln-ci.service
+          kiln service uninstall
+          ! systemctl --user is-active kiln-ci.service
