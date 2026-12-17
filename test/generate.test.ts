@@ -41,6 +41,12 @@ test('kiln.yml is written out in full, without YAML shortcuts', () => {
   assert.doesNotMatch(kilnYml, /[&*]a\d/);
 });
 
+test('written files don’t say secrets are in a Keychain, which Linux doesn’t have', () => {
+  const { kilnYml, fastfile } = generateSetup(flutter, { checks: true, ios: true, android: true });
+  assert.doesNotMatch(kilnYml, /Keychain/);
+  assert.doesNotMatch(fastfile ?? '', /Keychain/);
+});
+
 test('the Flutter Fastfile has the app filled in, for the chosen flavour', () => {
   const { fastfile } = generateSetup(flutter, { checks: true, ios: true, android: true, flavor: 'prod' });
   assert.ok(fastfile);

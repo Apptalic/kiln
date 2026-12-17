@@ -4,7 +4,7 @@
 #                              in Play Console. rollout:0.1 starts it for 10%,
 #                              rollout:1 for everyone.
 # Release notes come from release-notes.txt at the top of the repo, if there.
-# Secrets arrive as environment variables from Kiln (your Keychain):
+# Secrets arrive as environment variables from Kiln:
 #   PLAY_JSON_KEY (the service account JSON), ANDROID_KEYSTORE_B64 (base64 of
 #   the upload .jks), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
 #   ANDROID_KEY_PASSWORD
