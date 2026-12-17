@@ -8,6 +8,7 @@
   - Notifications use `notify-send`, and builds keep the computer awake with `systemd-inhibit`.
   - **Check this computer** gives Linux fixes, not Homebrew ones.
   - iOS needs a Mac: Add project leaves it out, and a workflow that runs Xcode tools stops before it starts and says why.
+- Builds get the Android SDK Kiln finds when `ANDROID_HOME` isn't set. The background Kiln passes only `PATH`, so a native Android app couldn't find its SDK there. Flutter apps weren't affected, because Flutter writes the SDK's location itself.
 - Releasing: the Homebrew step waits for npm to serve a new version's download, trying again every 10 seconds for up to 10 minutes. It failed on 0.15.0 because npm listed the version a few minutes before serving the file.
 
 ## 0.15.0

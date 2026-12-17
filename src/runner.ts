@@ -14,6 +14,7 @@ import { createMasker, stripColours } from './mask.ts';
 import type { Project, RunRecord, RunStatus, RunTrigger, Store } from './store.ts';
 import { statusWord } from './words.ts';
 import { keepAwakeCommand, notifyCommand } from './desktop.ts';
+import { findAndroidSdk } from './doctor.ts';
 import { logReports, parseReports, pubspecVersion, storeLabel, storeLine, storeWarnings, summarise } from './stores.ts';
 import type { StoreResult } from './stores.ts';
 
@@ -28,6 +29,8 @@ export interface RunnerOptions {
   /** Kiln's own folder: logs, artifacts and build checkouts. */
   home: string;
   secrets: SecretSource;
+  /** The Android SDK builds get when ANDROID_HOME isn't set. Found like Check my Mac does by default. */
+  androidSdk?: string;
   /** The system builds run on. Defaults to this one; tests set it. */
   platform?: NodeJS.Platform;
   /** Keep the computer awake while a build runs. */
@@ -572,7 +575,10 @@ export class Runner extends EventEmitter {
     const mask = createMasker(values);
     // These mark the background Kiln; a build that inherited them would think it was that Kiln.
     const { XPC_SERVICE_NAME: _launchd, KILN_SERVICE: _service, ...inherited } = process.env;
+    // The background service passes only PATH, and Gradle needs to be told where the SDK is.
+    const sdk = inherited.ANDROID_HOME || inherited.ANDROID_SDK_ROOT ? undefined : (this.options.androidSdk ?? findAndroidSdk());
     const env: NodeJS.ProcessEnv = {
+      ...(sdk ? { ANDROID_HOME: sdk } : {}),
       ...inherited,
       ...pipeline.env,
       ...values,

@@ -145,3 +145,13 @@ test('a readable project folder passes quietly', async () => {
   const checks = await runDoctor(input(healthy, { canRead: async () => 'ok' }));
   assert.equal(find(checks, 'folder-access-1').status, 'ok');
 });
+
+test('the Android SDK is found where Android Studio puts it on each system', async () => {
+  const { findAndroidSdk } = await import('../src/doctor.ts');
+  const only = (path: string) => (p: string) => p === path;
+  assert.equal(findAndroidSdk({ ANDROID_HOME: '/sdk' }, '/home/dan', only('/sdk')), '/sdk');
+  assert.equal(findAndroidSdk({ ANDROID_SDK_ROOT: '/old' }, '/home/dan', only('/old')), '/old');
+  assert.equal(findAndroidSdk({}, '/Users/dan', only('/Users/dan/Library/Android/sdk')), '/Users/dan/Library/Android/sdk');
+  assert.equal(findAndroidSdk({}, '/home/dan', only('/home/dan/Android/Sdk')), '/home/dan/Android/Sdk');
+  assert.equal(findAndroidSdk({}, '/home/dan', () => false), undefined);
+});
