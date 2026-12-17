@@ -1787,7 +1787,7 @@ function secretRow(project, secret) {
               'aria-label': `Remove ${secret.name}`,
               onclick: async () => {
                 const uses = secret.usedBy?.length ? ` ${secret.usedBy.map((w) => w.title).join(', ')} won’t run until it’s added again.` : '';
-                if (!confirm(`Remove ${secret.name} from your Keychain?${uses}`)) return;
+                if (!confirm(`Remove ${secret.name} from ${secretsPlace()}?${uses}`)) return;
                 try {
                   await api(`/projects/${project.id}/secrets/${secret.name}`, { method: 'DELETE' });
                   toast(`Removed ${secret.name}.`);
@@ -1834,7 +1834,7 @@ function secretsView(project) {
     h(
       'p',
       { class: 'lede' },
-      `Kept in your ${state.secretsKind ?? 'Keychain'}. A build gets them only while it runs, and its log shows the name, like [ASC_KEY_ID], instead of the value. Kiln never shows a saved value again.`,
+      `Kept in ${secretsPlace()}. A build gets them only while it runs, and its log shows the name, like [ASC_KEY_ID], instead of the value. Kiln never shows a saved value again.`,
     ),
     missing.length
       ? h(
@@ -2221,6 +2221,12 @@ async function runView(id) {
   );
   view.cleanup = () => clearInterval(ticker);
   return view;
+}
+
+/** Where this computer keeps secrets, as a phrase: "your macOS Keychain". */
+function secretsPlace() {
+  const kind = state.secretsKind ?? 'macOS Keychain';
+  return kind === 'private file' ? 'a file in Kiln’s folder that only you can read' : `your ${kind}`;
 }
 
 // ---- Check my Mac --------------------------------------------------------
