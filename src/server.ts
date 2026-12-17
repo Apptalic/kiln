@@ -40,6 +40,8 @@ export interface ServerOptions {
   port: number;
   /** The folder the folder browser and setup may use. Defaults to your home folder. */
   root?: string;
+  /** The system Kiln runs on. Defaults to this one; tests set it. */
+  platform?: NodeJS.Platform;
   /** Tells the page when a newer Kiln is out. Left out in tests. */
   updates?: UpdateChecker;
 }
@@ -126,6 +128,7 @@ function bearer(req: IncomingMessage): string | undefined {
 
 export function startServer(options: ServerOptions): Promise<Server> {
   const { store, runner, watcher, secrets, token, port } = options;
+  const platform = options.platform ?? process.platform;
   let allowedHosts = new Set<string>();
 
 
@@ -391,7 +394,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         }),
         activeRunId: runner.busyRunId,
         secretsKind: secrets.kind,
-        onMac: process.platform === 'darwin',
+        onMac: platform === 'darwin',
         restartable: underService(),
       });
     }
@@ -506,7 +509,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       if (!detected.supported) throw new HttpError(400, detected.notSupportedReason ?? 'This app can’t be set up yet.');
       let setup;
       try {
-        setup = generateSetup(detected, choicesFrom(body.choices));
+        setup = generateSetup(detected, choicesFrom(body.choices, platform));
       } catch (error) {
         throw new HttpError(400, (error as Error).message);
       }

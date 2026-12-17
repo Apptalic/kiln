@@ -66,7 +66,7 @@ before(async () => {
   sharedStore = store;
   sharedRunner = runner;
   const updates = new UpdateChecker({ current: '0.5.2', method: 'npm', serviceInstalled: false, fetchLatest: async () => '0.6.0' });
-  server = await startServer({ store, runner, watcher, secrets, token: TOKEN, port: 0, updates });
+  server = await startServer({ store, runner, watcher, secrets, token: TOKEN, port: 0, updates, platform: 'darwin' });
   port = (server.address() as AddressInfo).port;
 });
 

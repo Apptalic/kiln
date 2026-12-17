@@ -181,7 +181,9 @@ export class KeyringSecrets implements SecretStore {
     }
   }
 
-  set(projectId: number, name: string, value: string): Promise<void> {
+  async set(projectId: number, name: string, value: string): Promise<void> {
+    // Some keyrings add a second item rather than replacing the first.
+    await this.remove(projectId, name);
     return new Promise<void>((resolve, reject) => {
       const args = ['store', `--label=Kiln: ${name}`, ...this.attributes(projectId, name)];
       const child = spawn(this.tool, args, { stdio: ['pipe', 'ignore', 'ignore'] });

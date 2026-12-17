@@ -18,9 +18,10 @@ cmd="$1"; shift
 key=$(printf '%s_' "$@" | tr -c 'A-Za-z0-9_' '_')
 file="${dir}/item-$key"
 case "$cmd" in
-  store) cat > "$file" ;;
+  # Like GNOME Keyring, storing again adds a second item, and lookup finds the first.
+  store) if [ -f "$file" ]; then cat > "$file.second"; else cat > "$file"; fi ;;
   lookup) [ -f "$file" ] || exit 1; cat "$file" ;;
-  clear) rm -f "$file" ;;
+  clear) rm -f "$file" "$file.second" ;;
 esac
 `,
   );
