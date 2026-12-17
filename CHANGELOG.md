@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0
 
 - **Linux preview.** Kiln runs on Linux, and on Windows inside WSL, for Android, npm packages and tests.
   - `kiln service install` sets up a systemd user service, and `kiln service restart` and the Restart button work with it.
