@@ -64,6 +64,8 @@ export class KeychainSecrets implements SecretStore {
           : // The tool echoes back what it was given, which may be part of a secret.
             reject(new Error('The Keychain refused to save this secret. Check that your login Keychain is unlocked.')),
       );
+      // If the tool quits early, the write fails too; the exit code says why.
+      child.stdin.on('error', () => undefined);
       child.stdin.end(commands.map((c) => `${c}\n`).join(''));
     });
   }
@@ -192,6 +194,8 @@ export class KeyringSecrets implements SecretStore {
       const refused = () => reject(new Error('The system keyring refused to save this secret. Check that it’s unlocked.'));
       child.on('error', refused);
       child.on('close', (code) => (code === 0 ? resolve() : refused()));
+      // If secret-tool quits before reading, the write fails too; the exit code says why.
+      child.stdin.on('error', () => undefined);
       child.stdin.end(data);
     });
   }
