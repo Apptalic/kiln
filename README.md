@@ -351,6 +351,13 @@ npm start         # run from source
 npm run build     # compile to dist/ for publishing
 ```
 
-## Licence
+## License
 
-MIT
+Kiln is free to use, and its source is open to read, change and contribute to. It isn't free to sell.
+
+- **You can** use Kiln at home or at work, build and ship apps you sell with it, change it, and share it with its license.
+- **You can't** sell Kiln, offer it as a service, or use its code in a product that competes with it, even a free one.
+- **Files Kiln writes into your project are yours**, with no conditions ([templates/LICENSE](templates/LICENSE)).
+- **The Kiln name and logo** belong to Apptalic. See [TRADEMARKS.md](TRADEMARKS.md).
+
+This is a summary. The terms are the [PolyForm Shield License 1.0.0](LICENSE). Versions up to 0.16.0 were released under the MIT license and stay under it.

@@ -28,6 +28,12 @@ KILN_HOME=/tmp/kiln-dev npm start -- --port 4499
 - Run `npm test` and `npm run typecheck` before opening a pull request.
 - Keychain tests touch your real login Keychain, so they only run when asked: `KILN_TEST_KEYCHAIN=1 npm test`.
 
+## Your contribution
+
+You keep the copyright in what you write. By opening a pull request, you confirm that you wrote it or have the right to contribute it, and you give Apptalic a permanent, worldwide, free license, which can't be taken back, to use, change, share, sell and license your contribution, including as part of Kiln under other terms, and to use any patents of yours that it needs.
+
+Kiln itself is under the [PolyForm Shield License](LICENSE). Forking it to send us a change is always fine.
+
 ## Security
 
 Please don't open public issues for security problems. See [SECURITY.md](SECURITY.md).

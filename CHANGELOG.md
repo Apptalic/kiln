@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **New license.** Kiln moves from MIT to the [PolyForm Shield License](LICENSE). You can still use it for free, at home or at work, change it and contribute. You can't sell it or use its code in a competing product. Files Kiln writes into your project are yours, with no conditions. Versions up to 0.16.0 stay under MIT.
+- The Kiln name and logo have their own terms, in [TRADEMARKS.md](TRADEMARKS.md).
+
 ## 0.16.0
 
 - **Linux preview.** Kiln runs on Linux, and on Windows inside WSL, for Android, npm packages and tests.
