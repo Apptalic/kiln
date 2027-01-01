@@ -2354,3 +2354,107 @@ input.narrow {
   margin: 0;
   color: var(--muted);
 }
+
+/* ---- Lending and borrowing a Mac --------------------------------------- */
+
+.pair-step {
+  margin-top: 24px;
+  padding: 20px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.pair-step h2 {
+  margin: 0 0 12px;
+  font: 600 20px/1.25 var(--display);
+  letter-spacing: -0.01em;
+  text-transform: none;
+  color: var(--ink);
+}
+
+.pair-step p {
+  max-width: 62ch;
+  margin: 12px 0;
+}
+
+.pair-step label {
+  display: block;
+  font-weight: 600;
+}
+
+.pair-step input,
+.pair-step textarea {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.pair-step textarea {
+  word-break: break-all;
+  resize: vertical;
+}
+
+.pair-columns,
+.mac-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 12px 32px;
+  margin: 18px 0;
+}
+
+.mac-facts {
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+}
+
+.mac-facts dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mac-facts dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pair-columns h3 {
+  margin: 0 0 6px;
+  font: 600 15px/1.4 var(--sans);
+}
+
+.pair-columns ul {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--muted);
+}
+
+.pair-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pair-trust {
+  color: var(--wait);
+}
+
+.pair-error {
+  color: var(--fail);
+}
+
+.pair-error:empty {
+  display: none;
+}
+
+.pairing .app-item {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.pairing .app-item > div:first-child {
+  flex: 1 1 280px;
+}
+
+.pairing button {
+  min-height: 44px;
+}

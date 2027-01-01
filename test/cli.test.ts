@@ -36,3 +36,10 @@ test('a second Kiln on a busy port leaves the running build alone', async () => 
     busy.close();
   }
 });
+
+test('kiln borrow explains a code that isn’t whole', () => {
+  const home = mkdtempSync(join(tmpdir(), 'kiln-cli-'));
+  const result = spawnSync(process.execPath, [CLI, 'borrow', 'add', 'kiln1:nope'], { env: { ...process.env, KILN_HOME: home }, encoding: 'utf8', timeout: 20_000 });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /isn’t complete/);
+});

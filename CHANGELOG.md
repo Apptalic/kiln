@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Pair with a Mac you trust.** A first step towards building iPhone apps from Linux. It makes the connection; sending builds over it comes later.
+  - On the Mac, open **Lend this Mac** or run `kiln lend invite --name Daniel`. Kiln makes a code that works once and runs out in an hour.
+  - On the other computer, open **Borrow a Mac** or run `kiln borrow add CODE`. Kiln shows whose Mac it is before it connects.
+  - It uses macOS's Remote Login (SSH). The borrower's key can only start Kiln's own command: no terminal, file copying or forwarding. Either side can end it at any time.
+
 ## 0.16.0
 
 - **Linux preview.** Kiln runs on Linux, and on Windows inside WSL, for Android, npm packages and tests.

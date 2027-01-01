@@ -14,6 +14,7 @@ repository, rather than in a public issue. We'll reply within a week.
 - Opening it needs a private token, kept in an `HttpOnly`, `SameSite=Strict` cookie; changes also need an `X-Kiln` header.
 - Secrets live in the macOS Keychain (elsewhere, a file only your user can read), are never sent back to the UI, and are hidden in logs.
 - Builds run in Kiln's own checkout, not in the folder you work in.
+- Someone you lend your Mac to gets an SSH key tied to one Kiln command (`restrict` and a forced command). Invite codes work once, for an hour. Treat a code like a password until it's used.
 
 ## What Kiln can't protect against
 
