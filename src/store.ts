@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { MacFacts } from './lend.ts';
 import type { StoreName, StorePlatform, StoreResult } from './stores.ts';
 
 export type RunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled';
@@ -56,6 +57,30 @@ export interface ConnectedApp {
   lastUsedAt?: string;
 }
 
+/** Someone who may build on this Mac, or an invite that hasn't been used yet. */
+export interface LendRecord {
+  id: string;
+  name: string;
+  createdAt: string;
+  /** When an unused invite stops working. */
+  expiresAt: string;
+  pairedAt?: string;
+  lastUsedAt?: string;
+}
+
+/** A Mac someone lends to this computer. Its private key is in a file, not here. */
+export interface BorrowRecord {
+  id: string;
+  name: string;
+  addresses: string[];
+  port: number;
+  user: string;
+  hostKey: string;
+  addedAt: string;
+  facts?: MacFacts;
+  checkedAt?: string;
+}
+
 const APP_TOKEN_PREFIX = 'kiln_app_';
 const fingerprint = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -91,6 +116,34 @@ function toApp(row: Row): ConnectedApp {
     name: String(row.name),
     createdAt: String(row.created_at),
     lastUsedAt: row.last_used_at === null || row.last_used_at === undefined ? undefined : String(row.last_used_at),
+  };
+}
+
+const optional = (value: string | number | null | undefined) => (value === null || value === undefined ? undefined : String(value));
+
+function toLend(row: Row): LendRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    createdAt: String(row.created_at),
+    expiresAt: String(row.expires_at),
+    pairedAt: optional(row.paired_at),
+    lastUsedAt: optional(row.last_used_at),
+  };
+}
+
+function toBorrow(row: Row): BorrowRecord {
+  const facts = optional(row.facts);
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    addresses: JSON.parse(String(row.addresses)),
+    port: Number(row.port),
+    user: String(row.user),
+    hostKey: String(row.host_key),
+    addedAt: String(row.added_at),
+    facts: facts ? JSON.parse(facts) : undefined,
+    checkedAt: optional(row.checked_at),
   };
 }
 
@@ -167,6 +220,25 @@ export class Store {
         token_sha256 TEXT NOT NULL UNIQUE,
         created_at TEXT NOT NULL,
         last_used_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS lends (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        paired_at TEXT,
+        last_used_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS borrows (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        addresses TEXT NOT NULL,
+        port INTEGER NOT NULL,
+        user TEXT NOT NULL,
+        host_key TEXT NOT NULL,
+        added_at TEXT NOT NULL,
+        facts TEXT,
+        checked_at TEXT
       );
       CREATE TABLE IF NOT EXISTS heads (
         project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -427,5 +499,67 @@ export class Store {
 
   removeApp(id: number): void {
     this.db.prepare('DELETE FROM apps WHERE id = ?').run(id);
+  }
+
+  /** Runs [work] while no other Kiln process can change the database. */
+  locked<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  lends(): LendRecord[] {
+    return (this.db.prepare('SELECT * FROM lends ORDER BY created_at, id').all() as Row[]).map(toLend);
+  }
+
+  lend(id: string): LendRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM lends WHERE id = ?').get(id) as Row | undefined;
+    return row && toLend(row);
+  }
+
+  addLend(lend: { id: string; name: string; expiresAt: string }): void {
+    this.db.prepare('INSERT INTO lends (id, name, created_at, expires_at) VALUES (?, ?, ?, ?)').run(lend.id, lend.name, now(), lend.expiresAt);
+  }
+
+  /** True only for the first caller, so an invite works once. */
+  pairLend(id: string): boolean {
+    return this.db.prepare('UPDATE lends SET paired_at = ? WHERE id = ? AND paired_at IS NULL').run(now(), id).changes === 1;
+  }
+
+  touchLend(id: string): void {
+    this.db.prepare('UPDATE lends SET last_used_at = ? WHERE id = ?').run(now(), id);
+  }
+
+  removeLend(id: string): void {
+    this.db.prepare('DELETE FROM lends WHERE id = ?').run(id);
+  }
+
+  borrows(): BorrowRecord[] {
+    return (this.db.prepare('SELECT * FROM borrows ORDER BY added_at, id').all() as Row[]).map(toBorrow);
+  }
+
+  borrow(id: string): BorrowRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM borrows WHERE id = ?').get(id) as Row | undefined;
+    return row && toBorrow(row);
+  }
+
+  addBorrow(mac: { id: string; name: string; addresses: string[]; port: number; user: string; hostKey: string }): void {
+    this.db
+      .prepare('INSERT INTO borrows (id, name, addresses, port, user, host_key, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(mac.id, mac.name, JSON.stringify(mac.addresses), mac.port, mac.user, mac.hostKey, now());
+  }
+
+  saveFacts(id: string, facts: MacFacts): void {
+    this.db.prepare('UPDATE borrows SET facts = ?, checked_at = ? WHERE id = ?').run(JSON.stringify(facts), now(), id);
+  }
+
+  removeBorrow(id: string): void {
+    this.db.prepare('DELETE FROM borrows WHERE id = ?').run(id);
   }
 }

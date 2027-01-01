@@ -17,6 +17,8 @@ import { statusLines } from './stores.ts';
 import { statusWord } from './words.ts';
 import { postCommitStatus } from './github.ts';
 import { Runner, isDone } from './runner.ts';
+import { Borrower, factsLine } from './borrow.ts';
+import { Lender } from './lend.ts';
 import { createSecretStore } from './secrets.ts';
 import { launchAgent, serviceCommands, serviceFile, serviceKind, systemdUnit } from './service.ts';
 import { startServer } from './server.ts';
@@ -112,6 +114,15 @@ function services() {
   return { store, secrets, runner };
 }
 
+function lender(store: Store) {
+  return new Lender({
+    store,
+    home: HOME,
+    node: upgradeSafePath(process.execPath, existsSync),
+    cli: upgradeSafePath(fileURLToPath(import.meta.url), existsSync),
+  });
+}
+
 function projectHere(store: Store, args: string[]) {
   const path = resolve(flag(args, 'project') ?? process.cwd());
   const project = store.projectByPath(path);
@@ -168,7 +179,7 @@ async function start(args: string[]) {
   const { store, secrets, runner } = services();
   const watcher = new Watcher({ store, runner });
   try {
-    await startServer({ store, runner, watcher, secrets, token, port, updates: updateChecker() });
+    await startServer({ store, runner, watcher, secrets, token, port, lender: lender(store), borrower: new Borrower({ store, home: HOME }), updates: updateChecker() });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
       fail(`Port ${port} is in use. Kiln may already be running: open http://127.0.0.1:${port}/?token=${token}`);
@@ -372,6 +383,118 @@ function status() {
   }
 }
 
+const when = (at: string) => new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+async function lend(args: string[]) {
+  const [action, name] = args;
+  const { store } = services();
+  const mac = lender(store);
+  if (action === 'serve') {
+    await mac.serve(name ?? '', args[2] === 'invite', process.stdin, process.stdout);
+    process.exit(0);
+  }
+  try {
+    if (action === 'invite') {
+      const who = flag(args, 'name');
+      if (!who) fail('Who is it for? For example: kiln lend invite --name Daniel');
+      const { code, lend: person } = await mac.invite(who, { address: flag(args, 'address') });
+      console.log(`Send this code to ${person.name}. It works once, until ${when(person.expiresAt)}:\n\n${code}\n`);
+      console.log('Send it privately: anyone who has it can pair with this Mac.');
+      console.log(`Only invite someone you trust. To take it back: kiln lend remove "${person.name}"`);
+      return;
+    }
+    if (action === 'list') {
+      const people = mac.list();
+      if (!people.length) console.log('Nobody can use this Mac. To invite someone: kiln lend invite --name Daniel');
+      for (const p of people) {
+        const state = p.pairedAt ? `paired ${when(p.pairedAt)}` : `code not used yet, works until ${when(p.expiresAt)}`;
+        console.log(`${p.name.padEnd(20)} ${state}`);
+      }
+      return;
+    }
+    if (action === 'remove') {
+      const person = mac.list().find((p) => p.name.toLowerCase() === (name ?? '').toLowerCase());
+      if (!person) fail('Nobody with that name. See: kiln lend list');
+      mac.remove(person.id);
+      console.log(`${person.name} can no longer use this Mac.`);
+      return;
+    }
+  } catch (error) {
+    fail((error as Error).message);
+  }
+  fail('Use: kiln lend invite --name NAME | kiln lend list | kiln lend remove NAME');
+}
+
+async function ask(question: string): Promise<string | undefined> {
+  if (!process.stdin.isTTY) return undefined;
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await prompt.question(question);
+  prompt.close();
+  return answer.trim();
+}
+
+async function borrow(args: string[]) {
+  const [action, value] = args;
+  const { store } = services();
+  const borrower = new Borrower({ store, home: HOME });
+  const find = () => {
+    const mac = borrower.list().find((m) => m.name.toLowerCase() === (value ?? '').toLowerCase() || m.id === value);
+    if (!mac) fail('No borrowed Mac with that name. See: kiln borrow list');
+    return mac;
+  };
+  try {
+    if (action === 'add') {
+      const code = value && !value.startsWith('--') ? value : await ask('Paste the invite code: ');
+      if (!code) fail('Paste the code you were sent: kiln borrow add CODE');
+      const { facts } = await borrower.look(code);
+      console.log(`This is ${facts.name}: ${factsLine(facts)}.`);
+      console.log('Whoever controls a Mac could change the app it builds. Only borrow from someone you trust.');
+      if (!has(args, 'yes')) {
+        const answer = await ask('Is it theirs? [y/N] ');
+        if (answer === undefined) fail('To connect without being asked, add --yes.');
+        if (!/^y(es)?$/i.test(answer)) {
+          console.log('Not connected. The code still works until it runs out.');
+          return;
+        }
+      }
+      const mac = await borrower.add(code);
+      console.log(`Connected to ${mac.name}.`);
+      console.log('Kiln can’t send builds to it yet. That comes in a later version.');
+      return;
+    }
+    if (action === 'list') {
+      const macs = borrower.list();
+      if (!macs.length) console.log('No borrowed Macs. Ask someone you trust for a code, then: kiln borrow add CODE');
+      for (const mac of macs) console.log(`${mac.name.padEnd(28)} ${mac.facts ? factsLine(mac.facts) : 'not checked yet'}`);
+      return;
+    }
+    if (action === 'check') {
+      const macs = value ? [find()] : borrower.list();
+      if (!macs.length) fail('No borrowed Macs. Ask someone you trust for a code, then: kiln borrow add CODE');
+      for (const mac of macs) {
+        try {
+          const now = await borrower.check(mac.id);
+          console.log(`✓ ${now.name}: ${factsLine(now.facts!)}`);
+        } catch (error) {
+          console.log(`✗ ${(error as Error).message}`);
+          process.exitCode = 1;
+        }
+      }
+      return;
+    }
+    if (action === 'remove') {
+      const mac = find();
+      const { told } = await borrower.remove(mac.id);
+      console.log(`You’re no longer using ${mac.name}.`);
+      if (!told) console.log('It didn’t answer, so ask its owner to remove you there too.');
+      return;
+    }
+  } catch (error) {
+    fail((error as Error).message);
+  }
+  fail('Use: kiln borrow add CODE | kiln borrow list | kiln borrow check | kiln borrow remove NAME');
+}
+
 function systemdReady(): boolean {
   try {
     execFileSync('systemctl', ['--user', 'show-environment'], { stdio: 'ignore' });
@@ -497,6 +620,12 @@ const HELP = `Kiln: build, test and ship apps from your own Mac.
         [--version 1.2.0]        instead of the version in package.json
   kiln ship wait-npm           Wait until npm serves this package's version
         [--timeout 20]           minutes to wait
+  kiln lend invite --name NAME Let someone you trust pair with this Mac, and print their code
+        [--address HOST]         how they reach this Mac, if Kiln's guess is wrong
+  kiln lend list | remove NAME See or remove the people who can use this Mac
+  kiln borrow add CODE         Pair with the Mac a code came from
+  kiln borrow list | check     See your borrowed Macs, or check they answer
+  kiln borrow remove NAME      Stop using a borrowed Mac
   kiln status                  Each project's latest run
   kiln doctor                  Check this computer has what builds need
   kiln service install         Start Kiln at login, in the background
@@ -534,6 +663,12 @@ switch (command) {
     break;
   case 'ship':
     await ship(rest);
+    break;
+  case 'lend':
+    await lend(rest);
+    break;
+  case 'borrow':
+    await borrow(rest);
     break;
   case 'status':
     status();

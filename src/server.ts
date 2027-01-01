@@ -26,8 +26,12 @@ import { isDone } from './runner.ts';
 import type { LogEvent, Runner } from './runner.ts';
 import type { SecretStore } from './secrets.ts';
 import type { UpdateChecker } from './updates.ts';
-import type { RunRecord, Store } from './store.ts';
+import type { BorrowRecord, RunRecord, Store } from './store.ts';
 import type { Watcher } from './watcher.ts';
+import type { Borrower } from './borrow.ts';
+import { openSharingSettings } from './lend.ts';
+import type { Lender } from './lend.ts';
+import { PairError } from './ssh.ts';
 import { storeLabel, storeView } from './stores.ts';
 import { underService } from './service.ts';
 
@@ -42,6 +46,10 @@ export interface ServerOptions {
   root?: string;
   /** The system Kiln runs on. Defaults to this one; tests set it. */
   platform?: NodeJS.Platform;
+  /** Who may build on this Mac. */
+  lender?: Lender;
+  /** The Macs this computer may use. */
+  borrower?: Borrower;
   /** Tells the page when a newer Kiln is out. Left out in tests. */
   updates?: UpdateChecker;
 }
@@ -412,6 +420,33 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
         store.removeApp(id);
         return send(res, 200, { ok: true });
       }
+    }
+    if (parts[0] === 'lend' && options.lender) {
+      const lender = options.lender;
+      if (parts.length === 1 && method === 'GET') {
+        return send(res, 200, { people: lender.list(), remoteLogin: lender.supported && Boolean(await lender.hostKey()) });
+      }
+      if (parts.length === 1 && method === 'POST') {
+        const { code, lend } = await lender.invite(String((await readJson(req)).name ?? ''));
+        return send(res, 201, { code, person: lend });
+      }
+      if (parts[1] === 'settings' && method === 'POST') {
+        if (lender.supported) openSharingSettings();
+        return send(res, 200, { ok: true });
+      }
+      if (parts.length === 2 && method === 'DELETE') {
+        lender.remove(parts[1]);
+        return send(res, 200, { ok: true });
+      }
+    }
+    if (parts[0] === 'borrow' && options.borrower) {
+      const borrower = options.borrower;
+      const mac = ({ id, name, addedAt, facts, checkedAt }: BorrowRecord) => ({ id, name, addedAt, facts, checkedAt });
+      if (parts.length === 1 && method === 'GET') return send(res, 200, borrower.list().map(mac));
+      if (parts.length === 1 && method === 'POST') return send(res, 201, mac(await borrower.add(String((await readJson(req)).code ?? ''))));
+      if (parts[1] === 'look' && method === 'POST') return send(res, 200, await borrower.look(String((await readJson(req)).code ?? '')));
+      if (parts.length === 3 && parts[2] === 'check' && method === 'POST') return send(res, 200, mac(await borrower.check(parts[1])));
+      if (parts.length === 2 && method === 'DELETE') return send(res, 200, await borrower.remove(parts[1]));
     }
     if (parts[0] === 'restart' && method === 'POST') {
       if (!underService()) {
@@ -785,7 +820,7 @@ let repoCache: { at: number; listing: RepoListing } | undefined;
       if (url.pathname.startsWith('/api/')) await handleApi(req, res, url.pathname, url);
       else serveUi(res, url.pathname);
     } catch (error) {
-      const status = error instanceof HttpError ? error.status : 500;
+      const status = error instanceof HttpError ? error.status : error instanceof PairError ? 400 : 500;
       if (!res.headersSent) send(res, status, { error: (error as Error).message });
       else res.end();
     }

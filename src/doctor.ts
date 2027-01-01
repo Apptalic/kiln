@@ -347,7 +347,7 @@ export async function runDoctor(input: DoctorInput): Promise<Check[]> {
 // ---- The real Mac ------------------------------------------------------
 
 
-function runCommand(
+export function runCommand(
   command: string,
   args: string[],
   options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},

@@ -40,6 +40,7 @@ const ICONS = {
   history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4.5V9H8"/><path d="M12 8v4.2l2.8 1.8"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M9.5 4v16"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  laptop: '<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M2.5 19h19"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
 };
 
@@ -309,6 +310,7 @@ function navSection(hash) {
   if (hash === '#/add') return 'add';
   if (hash === '#/doctor') return 'doctor';
   if (hash === '#/apps') return 'apps';
+  if (hash === '#/mac') return 'mac';
   return undefined;
 }
 
@@ -337,6 +339,7 @@ function renderNav() {
       { class: 'nav-group' },
       h('p', { class: 'nav-heading' }, 'Kiln'),
       link('#/add', 'plus', 'Add project', section === 'add'),
+      link('#/mac', 'laptop', macTitle(), section === 'mac'),
       link('#/doctor', 'mac', checkTitle(), section === 'doctor'),
       link('#/apps', 'link', 'Connected apps', section === 'apps'),
     ),
@@ -2232,6 +2235,10 @@ function machine() {
   return state.onMac === false ? 'computer' : 'Mac';
 }
 
+function macTitle() {
+  return state.onMac === false ? 'Borrow a Mac' : 'Lend this Mac';
+}
+
 function checkTitle() {
   return state.onMac === false ? 'Check this computer' : 'Check my Mac';
 }
@@ -2329,6 +2336,278 @@ function doctorView() {
     summary,
     list,
   );
+  load();
+  return view;
+}
+
+// ---- Lending and borrowing a Mac -----------------------------------------
+
+/** Runs [work] with the button disabled and busy, and returns what went wrong, if anything. */
+async function withButton(button, busyLabel, work) {
+  const label = [...button.childNodes];
+  button.disabled = true;
+  fill(button, busyLabel);
+  try {
+    await work();
+    return '';
+  } catch (e) {
+    return e.message;
+  } finally {
+    button.disabled = false;
+    fill(button, label);
+  }
+}
+
+function bullets(title, items) {
+  return h('div', {}, h('h3', {}, title), h('ul', {}, items.map((item) => h('li', {}, item))));
+}
+
+function macFacts(facts) {
+  const rows = [
+    ['Name', facts.name],
+    ['macOS', facts.macos ?? 'Unknown'],
+    ['Xcode', facts.xcode ?? 'Not installed'],
+    ['Flutter', facts.flutter ?? 'Not installed'],
+  ];
+  return h('dl', { class: 'mac-facts' }, rows.map(([term, value]) => h('div', {}, h('dt', {}, term), h('dd', {}, value))));
+}
+
+function lendView() {
+  document.title = 'Lend this Mac · Kiln';
+  const view = h('section', { class: 'apps pairing' });
+  const step = h('div', { class: 'pair-step' });
+  const list = h('ul', { class: 'app-list', 'aria-label': 'People who can use this Mac' });
+
+  function showOff() {
+    const error = h('p', { class: 'pair-error', role: 'alert' });
+    const again = h('button', { type: 'button' }, 'I’ve turned it on');
+    again.addEventListener('click', async () => {
+      error.textContent = await withButton(again, 'Checking…', async () => {
+        if (!(await load())) throw new Error('Remote Login still looks off on this Mac.');
+      });
+    });
+    fill(
+      step,
+      h('h2', {}, 'Turn on Remote Login first'),
+      h('p', {}, 'Kiln connects through macOS’s own Remote Login, and it’s off on this Mac. In System Settings, open General, then Sharing, and turn on Remote Login for your user only.'),
+      h('div', { class: 'pair-actions' }, h('button', { type: 'button', class: 'primary', onclick: () => api('/lend/settings', { method: 'POST' }).catch((e) => toast(e.message)) }, 'Open Sharing settings'), again),
+      error,
+    );
+  }
+
+  function showForm() {
+    const name = h('input', { id: 'lend-name', autocomplete: 'off', maxlength: 60, placeholder: 'Daniel' });
+    const error = h('p', { class: 'pair-error', role: 'alert' });
+    const make = h('button', { class: 'primary', type: 'submit' }, 'Make an invite code');
+    fill(
+      step,
+      h('h2', {}, 'Invite someone you trust'),
+      h(
+        'form',
+        {
+          onsubmit: async (e) => {
+            e.preventDefault();
+            if (!name.value.trim()) return name.focus();
+            error.textContent = await withButton(make, 'Testing the code…', async () => {
+              const { code, person } = await api('/lend', { method: 'POST', body: { name: name.value } });
+              showCode(code, person);
+              load(false);
+            });
+          },
+        },
+        h('label', { for: 'lend-name' }, 'Their name'),
+        name,
+        h('div', { class: 'pair-columns' }, bullets('They will be able to', ['See this Mac’s name, and its macOS, Xcode and Flutter versions', 'Build their apps here, in a later version of Kiln']), bullets('They can’t', ['Open a terminal on this Mac', 'Copy files to or from it', 'Control the screen'])),
+        make,
+        error,
+      ),
+    );
+  }
+
+  function showCode(code, person) {
+    const field = h('textarea', { id: 'lend-code', class: 'mono', readonly: true, rows: 6, onfocus: (e) => e.target.select() });
+    field.value = code;
+    fill(
+      step,
+      h('h2', {}, h('label', { for: 'lend-code' }, `Send this code to ${person.name}`)),
+      field,
+      h('p', { class: 'sub' }, 'It works once and runs out in an hour. Send it privately: anyone who has it can pair with this Mac.'),
+      h(
+        'div',
+        { class: 'pair-actions' },
+        h('button', { type: 'button', class: 'primary', onclick: () => navigator.clipboard.writeText(code).then(() => toast(`Copied. Send it to ${person.name}.`), () => field.select()) }, icon('copy', 16), 'Copy code'),
+        h('button', { type: 'button', onclick: showForm }, 'Done'),
+      ),
+    );
+    field.focus();
+    field.scrollTop = 0;
+  }
+
+  async function load(steps = true) {
+    try {
+      const { people, remoteLogin } = await api('/lend');
+      if (steps) (remoteLogin ? showForm : showOff)();
+      fill(
+        list,
+        people.length ? null : h('li', { class: 'empty-row' }, 'Nobody can use this Mac.'),
+        people.map((person) =>
+          h(
+            'li',
+            { class: 'app-item' },
+            h('div', {}, h('div', { class: 'app-name' }, person.name), h('div', { class: 'sub' }, person.pairedAt ? `Paired ${ago(person.pairedAt)}` : `Code made ${ago(person.createdAt)}, not used yet`)),
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'danger',
+                'aria-label': `${person.pairedAt ? 'Remove' : 'Cancel the code for'} ${person.name}`,
+                onclick: async () => {
+                  if (!confirm(person.pairedAt ? `Remove ${person.name}? They can’t use this Mac any more.` : `Cancel the code for ${person.name}? It stops working.`)) return;
+                  try {
+                    await api(`/lend/${person.id}`, { method: 'DELETE' });
+                    load();
+                  } catch (e) {
+                    toast(e.message);
+                  }
+                },
+              },
+              person.pairedAt ? 'Remove' : 'Cancel code',
+            ),
+          ),
+        ),
+      );
+      return remoteLogin;
+    } catch (e) {
+      fill(list, h('li', { class: 'note bad', role: 'alert' }, e.message));
+      return false;
+    }
+  }
+
+  fill(
+    view,
+    h('div', { class: 'header' }, h('div', {}, h('h1', {}, 'Lend this Mac'), h('p', { class: 'lede' }, 'Pair with someone you trust, so they can build their iPhone app here. This version only makes the connection; building comes in a later one.'))),
+    step,
+    h('h2', {}, 'Who can use this Mac'),
+    list,
+  );
+  load();
+  return view;
+}
+
+function borrowView() {
+  document.title = 'Borrow a Mac · Kiln';
+  const view = h('section', { class: 'apps pairing' });
+  const step = h('div', { class: 'pair-step' });
+  const list = h('ul', { class: 'app-list', 'aria-label': 'Borrowed Macs' });
+
+  function showPaste() {
+    const code = h('textarea', { id: 'borrow-code', class: 'mono', rows: 6, spellcheck: 'false', autocomplete: 'off', placeholder: 'kiln1:' });
+    const error = h('p', { class: 'pair-error', role: 'alert' });
+    const go = h('button', { class: 'primary', type: 'submit' }, 'Connect');
+    fill(
+      step,
+      h(
+        'form',
+        {
+          onsubmit: async (e) => {
+            e.preventDefault();
+            if (!code.value.trim()) return code.focus();
+            error.textContent = await withButton(go, 'Finding the Mac…', async () => {
+              const { facts } = await api('/borrow/look', { method: 'POST', body: { code: code.value } });
+              showCheck(code.value, facts);
+            });
+          },
+        },
+        h('h2', {}, h('label', { for: 'borrow-code' }, 'Paste their invite code')),
+        code,
+        h('p', { class: 'sub' }, 'No code yet? Ask someone you trust who has a Mac with Xcode. They install Kiln, open Lend this Mac and send you the code.'),
+        go,
+        error,
+      ),
+    );
+  }
+
+  function showCheck(code, facts) {
+    const error = h('p', { class: 'pair-error', role: 'alert' });
+    const use = h('button', { type: 'button', class: 'primary' }, 'Use this Mac');
+    use.addEventListener('click', async () => {
+      error.textContent = await withButton(use, 'Connecting…', async () => {
+        const mac = await api('/borrow', { method: 'POST', body: { code } });
+        toast(`Connected to ${mac.name}.`);
+        showPaste();
+        load();
+      });
+    });
+    const title = h('h2', { tabindex: '-1' }, `Is this ${facts.name}?`);
+    fill(
+      step,
+      title,
+      h('p', {}, 'Check with its owner before you say yes.'),
+      macFacts(facts),
+      h('p', { class: 'pair-trust' }, 'Whoever controls a Mac could change the app it builds. Only borrow from someone you trust.'),
+      h('div', { class: 'pair-actions' }, use, h('button', { type: 'button', onclick: showPaste }, 'It isn’t theirs')),
+      error,
+    );
+    title.focus();
+  }
+
+  async function load() {
+    try {
+      const macs = await api('/borrow');
+      fill(
+        list,
+        macs.length ? null : h('li', { class: 'empty-row' }, 'No borrowed Macs yet.'),
+        macs.map((mac) => {
+          const check = h('button', { type: 'button', 'aria-label': `Check connection to ${mac.name}` }, 'Check connection');
+          check.addEventListener('click', async () => {
+            const problem = await withButton(check, 'Checking…', () => api(`/borrow/${mac.id}/check`, { method: 'POST' }));
+            toast(problem || `${mac.name} is answering.`);
+            if (!problem) load();
+          });
+          return h(
+            'li',
+            { class: 'app-item' },
+            h('div', {}, h('div', { class: 'app-name' }, mac.name), h('div', { class: 'sub' }, mac.checkedAt ? `Last answered ${ago(mac.checkedAt)}` : 'Not checked yet'), mac.facts ? macFacts(mac.facts) : null),
+            h(
+              'div',
+              { class: 'pair-actions' },
+              check,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'danger',
+                  'aria-label': `Stop borrowing ${mac.name}`,
+                  onclick: async () => {
+                    if (!confirm(`Stop borrowing ${mac.name}? To use it again you need a new code.`)) return;
+                    try {
+                      const { told } = await api(`/borrow/${mac.id}`, { method: 'DELETE' });
+                      toast(told ? `You’re no longer using ${mac.name}.` : `${mac.name} didn’t answer, so ask its owner to remove you there too.`);
+                      load();
+                    } catch (e) {
+                      toast(e.message);
+                    }
+                  },
+                },
+                'Stop borrowing',
+              ),
+            ),
+          );
+        }),
+      );
+    } catch (e) {
+      fill(list, h('li', { class: 'note bad', role: 'alert' }, e.message));
+    }
+  }
+
+  fill(
+    view,
+    h('div', { class: 'header' }, h('div', {}, h('h1', {}, 'Borrow a Mac'), h('p', { class: 'lede' }, 'Only a Mac can build iPhone apps. Pair with one that belongs to someone you trust. This version only makes the connection; sending builds to it comes in a later one.'))),
+    step,
+    h('h2', {}, 'Macs you can use'),
+    list,
+  );
+  showPaste();
   load();
   return view;
 }
@@ -2469,6 +2748,7 @@ async function route(quiet = false) {
     if (hash === '#/add') view = addProjectView();
     else if (hash === '#/doctor') view = doctorView();
     else if (hash === '#/apps') view = appsView();
+    else if (hash === '#/mac') view = state.onMac === false ? borrowView() : lendView();
     else if (project) {
       navProjectId = Number(project[1]);
       view = await projectView(Number(project[1]), project[2], project[3] && decodeURIComponent(project[3]), project[4]);

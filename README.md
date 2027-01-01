@@ -263,6 +263,18 @@ For a Flutter app, Kiln reads the version from `pubspec.yaml` when a report leav
 
 Kiln's Flutter lanes send the build number after `+` in `pubspec.yaml` to both stores. They stop with a clear error if a store already has that number or a higher one.
 
+## Lend or borrow a Mac
+
+Only a Mac can build iPhone apps. If you use Linux, you can pair with a Mac that belongs to someone you trust. **This version only makes the connection.** Sending builds to the Mac comes in a later one.
+
+1. On the Mac, turn on Remote Login for your user only (System Settings → General → Sharing).
+2. Open **Lend this Mac** in Kiln, type their name and send them the code, privately. It works once and runs out in an hour.
+3. On the other computer, open **Borrow a Mac**, paste the code and check it's really their Mac.
+
+Both computers need to be on the same network, or the same Tailscale. If Kiln guesses the Mac's address wrong, make the code with `kiln lend invite --name Daniel --address HOST`.
+
+The borrower gets a key that can only start one Kiln command on the Mac. It can't open a terminal, copy files or forward ports. Kiln adds it to `~/.ssh/authorized_keys`, marked `kiln-lend:`, and takes it out when you remove them. The borrower's computer checks the Mac's own SSH key each time, so another computer can't answer in its place. Whoever controls a Mac could change what it builds, so only borrow from someone you trust.
+
 ## Connected apps
 
 Other apps on your Mac, such as Vox, can follow your builds, start a workflow and cancel a run. Open **Connected apps** in Kiln's sidebar, type the app's name and press **Connect**. Kiln shows a token once; paste it into the app. Remove the app to take its access away.
@@ -326,6 +338,8 @@ Each event is named `kiln.run.queued`, `kiln.run.started` or `kiln.run.finished`
 | `kiln ship wait-npm [--timeout 20]` | Wait until npm serves this package's version |
 | `kiln status` | Each project's latest run |
 | `kiln doctor` | Check this computer has what builds need, with fixes |
+| `kiln lend invite --name NAME` / `list` / `remove NAME` | Let someone you trust pair with this Mac, see who can, or remove them |
+| `kiln borrow add CODE` / `list` / `check` / `remove NAME` | Pair with a Mac someone lends you, see or check yours, or stop using one |
 | `kiln service install` / `uninstall` | Start Kiln at login (launchd on macOS, systemd on Linux), or stop doing so |
 | `kiln service restart` | Restart the background Kiln, after an update |
 | `kiln version` | Which version you have, and whether a newer one is out |
